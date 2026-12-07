@@ -1660,6 +1660,18 @@ class WebViewAPI:
             f"app.onStreamingEnd({json.dumps(tab_id)}, {answer_index});",
         )
 
+    def on_agent_activity(
+        self,
+        tab_id: str,
+        answer_index: int,
+        activity: dict[str, Any],
+    ) -> None:
+        """Push what a Claude Code/Codex backend is doing right now."""
+        self._safe_evaluate_js(
+            f"app.onAgentActivity({json.dumps(tab_id)}, {answer_index}, "
+            f"{json.dumps(activity)});",
+        )
+
     def on_turn_timing(
         self,
         tab_id: str,

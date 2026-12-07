@@ -145,6 +145,7 @@ class PackTab:
         transport.on_notification("on_streaming_start", self._on_streaming_start)
         transport.on_notification("on_streaming_end", self._on_streaming_end)
         transport.on_notification("on_turn_timing", self._on_turn_timing)
+        transport.on_notification("on_agent_activity", self._on_agent_activity)
         transport.on_notification("on_content_update", self._on_content_update)
         transport.on_notification("on_error", self._on_error)
         transport.on_notification("update_tab_title", self._on_update_tab_title)
@@ -488,6 +489,15 @@ class PackTab:
                 self.tab_id,
                 params["answer_index"],
                 params["timing"],
+            )
+
+    def _on_agent_activity(self, params: dict[str, Any]) -> None:
+        api = self._app_core.api
+        if api is not None:
+            api.on_agent_activity(
+                self.tab_id,
+                params["answer_index"],
+                params["activity"],
             )
 
     def _on_content_update(self, params: dict[str, Any]) -> None:

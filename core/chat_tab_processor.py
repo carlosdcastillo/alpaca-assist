@@ -32,6 +32,28 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+
+def _iter_lines_as_they_arrive(response: requests.Response) -> Any:
+    """Yield each NDJSON line of a streaming response as soon as it arrives.
+
+    ``response.iter_lines()`` reads fixed 512-byte chunks and blocks until a
+    chunk is full, so a short line followed by silence is held back until
+    later lines push it through. For text tokens that lag was a few tokens;
+    for a CLI backend's "now running Bash" activity event it was the whole
+    tool call — the event arrived after the tool had already finished.
+    ``read1`` returns whatever bytes are available instead. Splitting on the
+    raw newline byte is UTF-8 safe: it never occurs inside a multibyte char.
+    """
+    pending = b""
+    while chunk := response.raw.read1(65536, decode_content=True):
+        pending += chunk
+        *lines, pending = pending.split(b"\n")
+        for line in lines:
+            yield line.decode("utf-8")
+    if pending:
+        yield pending.decode("utf-8")
+
+
 # Watchdog thresholds for the "connection looks stuck" inline warnings
 # (see StreamProcessor.process_stream below). Module-level, not local to
 # the watchdog closure, specifically so core/chat_tab_streaming.py's
@@ -167,7 +189,7 @@ class StreamProcessor:
         _watchdog_thread.start()
 
         try:
-            for line in response.iter_lines(decode_unicode=True):
+            for line in _iter_lines_as_they_arrive(response):
                 _last_chunk_ts[0] = time.monotonic()  # heartbeat
                 if stop_flag.is_set():
                     logger.debug(f"[STREAM] Stop flag set, breaking stream loop")
@@ -179,6 +201,16 @@ class StreamProcessor:
                 try:
                     data = json.loads(line.strip())
                     message = data.get("message", {})
+
+                    cli_activity = data.get("cli_activity")
+                    if isinstance(cli_activity, dict):
+                        api = self._chat._app_core.api
+                        if api is not None:
+                            api.on_agent_activity(
+                                self._chat.tab_id,
+                                answer_index,
+                                cli_activity,
+                            )
 
                     cli_tool_event = data.get("cli_tool_event")
                     if isinstance(cli_tool_event, dict):

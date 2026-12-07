@@ -37,8 +37,20 @@ def _make_response(status: int, lines: list[str]) -> MagicMock:
     resp = MagicMock()
     resp.status_code = status
     resp.text = "\n".join(lines)
-    resp.iter_lines.return_value = iter(lines)
+    _set_raw_lines(resp, lines)
     return resp
+
+
+def _set_raw_lines(resp: MagicMock, lines: Any) -> None:
+    """Serve ``lines`` through ``raw.read1`` one line per read, then EOF."""
+
+    def chunks():
+        for line in lines:
+            yield (line + "\n").encode()
+        while True:
+            yield b""
+
+    resp.raw.read1.side_effect = chunks()
 
 
 def _stop_flag() -> threading.Event:
@@ -212,7 +224,7 @@ class TestProcessStreamToolHandlerGuard:
 
         bad_response = MagicMock()
         bad_response.status_code = 200
-        bad_response.iter_lines.side_effect = RuntimeError("boom")
+        bad_response.raw.read1.side_effect = RuntimeError("boom")
 
         # _process_stream_inner catches generic exceptions internally and
         # does not re-raise, but mark_stream_finished must still fire.
@@ -293,7 +305,7 @@ class TestProcessStreamNon200:
         processor, _, _ = _make_processor()
         resp = _make_response(503, [])
         processor.process_stream(resp, 0, _stop_flag())
-        resp.iter_lines.assert_not_called()
+        resp.raw.read1.assert_not_called()
 
     def test_non_200_with_no_api_does_not_raise(self) -> None:
         processor, mock_chat, _ = _make_processor()
@@ -342,12 +354,12 @@ class TestProcessStreamNoDoneSignal:
 
 
 class TestProcessStreamException:
-    def test_iter_lines_exception_emits_streaming_end(self) -> None:
+    def test_read_exception_emits_streaming_end(self) -> None:
         """Network exception mid-stream must clear JS streaming state."""
         processor, _, mock_api = _make_processor()
         resp = MagicMock()
         resp.status_code = 200
-        resp.iter_lines.side_effect = OSError("connection reset")
+        resp.raw.read1.side_effect = OSError("connection reset")
         processor.process_stream(resp, 0, _stop_flag())
         mock_api.on_streaming_end.assert_called_once_with("tab-1", 0)
 
@@ -356,7 +368,7 @@ class TestProcessStreamException:
         mock_chat._app_core.api = None
         resp = MagicMock()
         resp.status_code = 200
-        resp.iter_lines.side_effect = OSError("connection reset")
+        resp.raw.read1.side_effect = OSError("connection reset")
         processor.process_stream(resp, 0, _stop_flag())
 
 
@@ -385,7 +397,7 @@ class TestProcessStreamStopFlag:
             json.dumps({"message": {"content": "b"}, "done": False}),
         ]
 
-        def iter_lines_side_effect(**kwargs: Any):
+        def lines_setting_stop_flag():
             for line in original_iter:
                 call_count[0] += 1
                 if call_count[0] >= 2:
@@ -394,7 +406,7 @@ class TestProcessStreamStopFlag:
 
         resp = MagicMock()
         resp.status_code = 200
-        resp.iter_lines.side_effect = iter_lines_side_effect
+        _set_raw_lines(resp, lines_setting_stop_flag())
         processor.process_stream(resp, 0, flag)
         # No done received, so fallback fires
         mock_api.on_streaming_end.assert_called_once_with("tab-1", 0)
@@ -415,3 +427,66 @@ def test_stream_timeout_never_races_the_stuck_watchdog() -> None:
 
     _connect_timeout, read_timeout = StreamingHandler.STREAM_TIMEOUT
     assert read_timeout >= WATCHDOG_STUCK_SECS * 5
+
+
+def test_cli_activity_reaches_the_ui_before_the_stream_says_anything_else() -> None:
+    """A CLI backend announces "running Bash" and then goes quiet for as
+    long as the command runs. The UI must hear about it during that silence,
+    over a real HTTP connection: reading fixed-size chunks used to hold the
+    line back until the tool had already finished, which made the activity
+    indicator report work that was over.
+    """
+    from http.server import BaseHTTPRequestHandler
+    from http.server import ThreadingHTTPServer
+
+    import requests
+
+    activity = {
+        "agent": "Claude Code",
+        "state": "tool",
+        "tool": "Bash",
+        "detail": "make",
+    }
+    tool_finished = threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            self.send_response(200)
+            self.end_headers()
+            line = {"message": {"content": ""}, "done": False, "cli_activity": activity}
+            self.wfile.write(json.dumps(line).encode() + b"\n")
+            self.wfile.flush()
+            tool_finished.wait(timeout=10)
+            self.wfile.write(
+                json.dumps({"message": {"content": ""}, "done": True}).encode() + b"\n"
+            )
+
+        def log_message(self, *args: Any) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    processor, _, mock_api = _make_processor()
+    seen_while_tool_ran = threading.Event()
+    mock_api.on_agent_activity.side_effect = lambda *a: seen_while_tool_ran.set()
+    try:
+        response = requests.post(
+            f"http://127.0.0.1:{server.server_address[1]}/",
+            stream=True,
+            timeout=10,
+        )
+        reader = threading.Thread(
+            target=processor.process_stream,
+            args=(response, 4, _stop_flag()),
+        )
+        reader.start()
+        delivered = seen_while_tool_ran.wait(timeout=3)
+        tool_finished.set()
+        reader.join(timeout=10)
+    finally:
+        tool_finished.set()
+        server.shutdown()
+        server.server_close()
+
+    assert delivered, "activity was held back until the tool had finished"
+    mock_api.on_agent_activity.assert_called_once_with("tab-1", 4, activity)

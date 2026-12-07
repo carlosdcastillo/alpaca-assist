@@ -128,6 +128,17 @@ class PackDaemonAdapter:
             {"tab_id": tab_id, "answer_index": answer_index, **self._token_stats()},
         )
 
+    def on_agent_activity(
+        self,
+        tab_id: str,
+        answer_index: int,
+        activity: dict[str, Any],
+    ) -> None:
+        self._notify(
+            "on_agent_activity",
+            {"tab_id": tab_id, "answer_index": answer_index, "activity": activity},
+        )
+
     def on_turn_timing(
         self,
         tab_id: str,

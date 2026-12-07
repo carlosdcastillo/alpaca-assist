@@ -853,6 +853,20 @@ class OllamaRequestHandler(BaseHTTPRequestHandler):
         self.wfile.write(b"\n")
         self.wfile.flush()
 
+    def _send_cli_activity(self, event: dict[str, Any]) -> None:
+        """Tell the client what a CLI backend is doing right now."""
+        response = {
+            "model": "codellama:13b",
+            "message": {"role": "assistant", "content": ""},
+            "done": False,
+            "cli_activity": {
+                key: event.get(key, "") for key in ("agent", "state", "tool", "detail")
+            },
+        }
+        self.wfile.write(json.dumps(response).encode())
+        self.wfile.write(b"\n")
+        self.wfile.flush()
+
     def _send_completion_chunk(
         self,
         count: int,
@@ -972,6 +986,9 @@ class OllamaRequestHandler(BaseHTTPRequestHandler):
 
                     if val.get("type") == "alpaca_tool_event":
                         self._send_cli_tool_event(val)
+
+                    elif val.get("type") == "cli_activity":
+                        self._send_cli_activity(val)
 
                     elif val.get("type") == "cli_heartbeat":
                         # Keeps the local socket alive through long silent CLI
@@ -2229,6 +2246,100 @@ def _drain_cli_tool_results(
         }
 
 
+_CLI_ACTIVITY_DETAIL_MAX_CHARS = 160
+# Tried in order for the one input field that says what a tool call is doing,
+# e.g. Bash's command or Read's file_path. Anything else falls back to the
+# first short string argument.
+_CLI_ACTIVITY_DETAIL_KEYS = (
+    "command",
+    "description",
+    "file_path",
+    "path",
+    "pattern",
+    "query",
+    "url",
+    "prompt",
+)
+
+
+def _cli_activity(
+    agent: str,
+    state: str,
+    tool: str = "",
+    detail: Any = "",
+) -> dict[str, Any]:
+    """A transient "what the CLI is doing now" event for the live UI.
+
+    Never persisted: it only drives the in-flight activity indicator, so the
+    transcript stays exactly what it was without it. ``state`` is one of
+    starting, thinking, writing, or tool.
+    """
+    text = " ".join(str(detail or "").split())
+    if len(text) > _CLI_ACTIVITY_DETAIL_MAX_CHARS:
+        text = text[: _CLI_ACTIVITY_DETAIL_MAX_CHARS - 1] + "…"
+    return {
+        "type": "cli_activity",
+        "agent": agent,
+        "state": state,
+        "tool": tool,
+        "detail": text,
+    }
+
+
+def _cli_tool_detail(arguments: Any) -> str:
+    if not isinstance(arguments, dict):
+        return str(arguments or "")
+    for key in _CLI_ACTIVITY_DETAIL_KEYS:
+        value = arguments.get(key)
+        if isinstance(value, str) and value.strip():
+            return value
+    for value in arguments.values():
+        if isinstance(value, str) and value.strip():
+            return value
+    return ""
+
+
+def _cli_tool_display_name(name: str) -> str:
+    """``mcp__server__tool`` → ``server · tool``; built-in names unchanged."""
+    if name.startswith("mcp__"):
+        server, _, tool = name[len("mcp__") :].partition("__")
+        return f"{server} · {tool}" if tool else server
+    return name
+
+
+def _codex_item_activity(item: dict[str, Any]) -> dict[str, Any] | None:
+    """Map a started codex ``--json`` item to an activity event."""
+    item_type = item.get("type")
+    if item_type == "reasoning":
+        return _cli_activity("Codex", "thinking")
+    if item_type in ("agent_message", "assistant_message"):
+        return _cli_activity("Codex", "writing")
+    if item_type == "command_execution":
+        return _cli_activity("Codex", "tool", "shell", item.get("command"))
+    if item_type == "mcp_tool_call":
+        server = str(item.get("server") or "")
+        tool = str(item.get("tool") or item.get("name") or "tool")
+        return _cli_activity(
+            "Codex",
+            "tool",
+            f"{server} · {tool}" if server else tool,
+            _cli_tool_detail(item.get("arguments")),
+        )
+    if item_type == "file_change":
+        changes = item.get("changes")
+        paths = (
+            [str(c.get("path")) for c in changes if isinstance(c, dict)]
+            if isinstance(changes, list)
+            else []
+        )
+        return _cli_activity("Codex", "tool", "edit files", ", ".join(paths))
+    if item_type == "web_search":
+        return _cli_activity("Codex", "tool", "web search", item.get("query"))
+    if item_type == "todo_list":
+        return _cli_activity("Codex", "tool", "update plan")
+    return None
+
+
 class ClaudeCodeCLIClient:
     """Routes chat turns through the locally-installed `claude` CLI in
     headless mode, spending the logged-in Claude Code subscription's
@@ -2318,6 +2429,9 @@ class ClaudeCodeCLIClient:
         pending_cli_tools: dict[str, tuple[str, Any]] = {}
 
         try:
+            # Before the subprocess exists: the CLI's own startup (MCP
+            # servers, auth) can take seconds with nothing else to show.
+            yield _cli_activity("Claude Code", "starting")
             for line in _run_cli_jsonl(
                 cmd,
                 prompt,
@@ -2341,10 +2455,31 @@ class ClaudeCodeCLIClient:
                 # streamed it token by token.
                 if line_type == "assistant":
                     _record_cli_tool_uses(line, pending_cli_tools)
+                    tool_uses = [
+                        block
+                        for block in _cli_message_blocks(line)
+                        if block.get("type") == "tool_use"
+                    ]
+                    if tool_uses:
+                        # The input is only whole here, so this is where the
+                        # indicator learns *what* the tool is running.
+                        block = tool_uses[-1]
+                        yield _cli_activity(
+                            "Claude Code",
+                            "tool",
+                            _cli_tool_display_name(str(block.get("name") or "tool")),
+                            _cli_tool_detail(block.get("input")),
+                        )
                     continue
 
                 if line_type == "user":
                     yield from _drain_cli_tool_results(line, pending_cli_tools)
+                    if any(
+                        block.get("type") == "tool_result"
+                        for block in _cli_message_blocks(line)
+                    ):
+                        # The tool returned; the model is now reading it.
+                        yield _cli_activity("Claude Code", "thinking")
                     continue
 
                 if line_type == "result":
@@ -2370,11 +2505,22 @@ class ClaudeCodeCLIClient:
                 if event_type == "message_start":
                     current_message_has_text = False
                     yield event
+                    yield _cli_activity("Claude Code", "thinking")
                 elif event_type == "content_block_start":
-                    block_type = event.get("content_block", {}).get("type")
+                    block = event.get("content_block", {})
+                    block_type = block.get("type")
                     if block_type == "text":
                         text_block_indices.add(index)
                         yield event
+                        yield _cli_activity("Claude Code", "writing")
+                    elif block_type == "thinking":
+                        yield _cli_activity("Claude Code", "thinking")
+                    elif block_type == "tool_use":
+                        yield _cli_activity(
+                            "Claude Code",
+                            "tool",
+                            _cli_tool_display_name(str(block.get("name") or "tool")),
+                        )
                     # tool_use blocks: recorded as NOT text, so their
                     # partial_json deltas are dropped rather than streamed
                     # into the answer as garbage. The call itself is not
@@ -2543,6 +2689,7 @@ class CodexCLIClient:
         yielded_start = False
         forwarded_agent_message = False
         try:
+            yield _cli_activity("Codex", "starting")
             for line in _run_cli_jsonl(
                 cmd,
                 prompt,
@@ -2560,6 +2707,22 @@ class CodexCLIClient:
                 if line.get("type") == "alpaca_tool_event":
                     yield line
                     continue
+
+                item = line.get("item")
+                if line.get("type") == "turn.started":
+                    yield _cli_activity("Codex", "thinking")
+                elif line.get("type") == "item.started" and isinstance(item, dict):
+                    activity = _codex_item_activity(item)
+                    if activity is not None:
+                        yield activity
+                elif (
+                    line.get("type") == "item.completed"
+                    and isinstance(item, dict)
+                    and item.get("type") not in ("agent_message", "assistant_message")
+                ):
+                    # A tool or reasoning step ended; codex is deciding what
+                    # to do next until the next item starts.
+                    yield _cli_activity("Codex", "thinking")
 
                 if line.get("type") == "turn.completed":
                     cli_usage = _extract_codex_cli_usage(line)

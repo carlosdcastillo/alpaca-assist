@@ -1110,6 +1110,7 @@ class ChatDisplay {
 
     this.injectedFolds.set(key, foldData);
     this.pendingFolds.delete(key);
+    this._keepActivityLast(bd);
     if (
       foldData.type === "result" &&
       this.answerTimings.has(foldData.answerIndex)
@@ -1158,6 +1159,7 @@ class ChatDisplay {
     newSegment.dataset.answerIndex = answerIndex;
 
     bd.answerWrapper.appendChild(newSegment);
+    this._keepActivityLast(bd);
     bd.answerElement = newSegment;
     bd.buffer = "";
     bd.lastRenderLength = 0;
@@ -1541,6 +1543,7 @@ class ChatDisplay {
     this.gatedToolResultLoads.clear();
     this.answerTimings.clear();
     this.stopAnswerTimer();
+    this.clearAgentActivity();
     this.currentAnswerIndex = -1;
   }
 
@@ -1751,6 +1754,104 @@ class ChatDisplay {
         );
       }, 1000),
     };
+  }
+
+  /**
+   * One-line description of a CLI activity event, shared with the tab list.
+   * @param {{agent?: string, state?: string, tool?: string, detail?: string}} a
+   * @returns {string}
+   */
+  static describeActivity(a) {
+    const agent = a.agent || "Agent";
+    if (a.state === "starting") return `Starting ${agent}`;
+    if (a.state === "writing") return `${agent} is writing`;
+    if (a.state === "tool")
+      return `${agent} is running ${a.tool || "a tool"}${
+        a.detail ? `: ${a.detail}` : ""
+      }`;
+    return `${agent} is thinking`;
+  }
+
+  /**
+   * Show what a Claude Code/Codex backend is doing, as a live status line at
+   * the end of the in-flight answer. The elapsed counter restarts whenever
+   * the activity changes, so a long tool call visibly keeps counting while
+   * nothing else on the page moves.
+   */
+  setAgentActivity(answerIndex, activity) {
+    // CLI turns often run tools before their first token, and the answer
+    // wrapper is otherwise only created by the first content update.
+    if (!this.answerBuffers.has(answerIndex)) {
+      this.appendToAnswerBuffer(answerIndex, "", false);
+    }
+    const bd = this.answerBuffers.get(answerIndex);
+    // Not keyed on detail: a tool's name arrives before its input does, and
+    // the counter should measure the tool, not the input's arrival.
+    const key = `${activity.state}|${activity.tool}`;
+    let el = this._activity?.el;
+    if (!el || this._activity.answerIndex !== answerIndex) {
+      this.clearAgentActivity();
+      el = document.createElement("div");
+      el.className = "agent-activity";
+      el.contentEditable = "false";
+      el.setAttribute("role", "status");
+      el.innerHTML =
+        '<span class="agent-activity-spinner" aria-hidden="true"></span>' +
+        '<span class="agent-activity-label"></span>' +
+        '<code class="agent-activity-detail"></code>' +
+        '<span class="agent-activity-elapsed"></span>';
+      this._activity = {
+        el,
+        answerIndex,
+        handle: setInterval(() => this._tickAgentActivity(), 1000),
+      };
+    }
+    if (this._activity.key !== key) {
+      this._activity.key = key;
+      this._activity.since = activity.since || Date.now();
+    }
+    el.dataset.state = activity.state || "thinking";
+    const agent = activity.agent || "Agent";
+    const label = el.querySelector(".agent-activity-label");
+    if (activity.state === "tool") {
+      label.textContent = `${agent} is running `;
+      const tool = document.createElement("strong");
+      tool.textContent = activity.tool || "a tool";
+      label.appendChild(tool);
+    } else {
+      label.textContent = ChatDisplay.describeActivity(activity);
+    }
+    const detail = el.querySelector(".agent-activity-detail");
+    detail.textContent = activity.state === "tool" ? activity.detail || "" : "";
+    detail.hidden = !detail.textContent;
+    el.title = ChatDisplay.describeActivity(activity);
+    this._tickAgentActivity();
+    this._keepActivityLast(bd);
+  }
+
+  /** Remove the activity line, e.g. when the turn ends. */
+  clearAgentActivity() {
+    if (!this._activity) return;
+    clearInterval(this._activity.handle);
+    this._activity.el.remove();
+    this._activity = null;
+  }
+
+  _tickAgentActivity() {
+    const a = this._activity;
+    if (!a) return;
+    const seconds = Math.floor((Date.now() - a.since) / 1000);
+    a.el.querySelector(".agent-activity-elapsed").textContent =
+      seconds >= 1 ? `${seconds}s` : "";
+  }
+
+  /** Folds and new segments are appended to the wrapper; stay below them. */
+  _keepActivityLast(bd) {
+    const a = this._activity;
+    if (!a || !bd || this.answerBuffers.get(a.answerIndex) !== bd) return;
+    if (bd.answerWrapper.lastElementChild !== a.el) {
+      bd.answerWrapper.appendChild(a.el);
+    }
   }
 
   /** Stop the live stopwatch, leaving whatever it last rendered in place. */

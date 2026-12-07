@@ -2166,6 +2166,12 @@ class AlpacaApp {
 
     // Update window title
     const tab = this.tabManager.getTab(tabId);
+    if (tab?.turnInProgress && tab.agentActivity) {
+      this.chatDisplay.setAgentActivity(
+        tab.agentActivity.answerIndex,
+        tab.agentActivity,
+      );
+    }
     if (tab) {
       document.title = `Alpaca Assist - ${tab.title}`;
     }
@@ -2631,11 +2637,44 @@ class AlpacaApp {
    */
   _setStreamingComplete(tabId) {
     const tab = this.tabManager.getTab(tabId);
-    if (tab) tab.turnInProgress = false;
+    if (tab) {
+      tab.turnInProgress = false;
+      tab.agentActivity = null;
+    }
     this.tabManager.setTabStreaming(tabId, false);
+    this.tabManager.setTabActivity(tabId, null);
     // Only update input area UI if this is the current tab
     if (tabId === this.currentTabId) {
       this.inputArea.setStreaming(false);
+      this.chatDisplay.clearAgentActivity();
+    }
+  }
+
+  /**
+   * Called by Python with what a Claude Code/Codex backend is doing now:
+   * thinking, writing, or running a named tool. Kept on the tab so the
+   * indicator survives switching away and back mid-turn.
+   */
+  onAgentActivity(tabId, answerIndex, activity) {
+    const tab = this.tabManager.getTab(tabId);
+    if (!tab || !tab.turnInProgress) return;
+    const previous = tab.agentActivity;
+    const same =
+      previous &&
+      previous.answerIndex === answerIndex &&
+      previous.state === activity.state &&
+      previous.tool === activity.tool;
+    tab.agentActivity = {
+      ...activity,
+      answerIndex,
+      since: same ? previous.since : Date.now(),
+    };
+    this.tabManager.setTabActivity(
+      tabId,
+      window.ChatDisplay.describeActivity(activity),
+    );
+    if (tabId === this.currentTabId) {
+      this.chatDisplay.setAgentActivity(answerIndex, tab.agentActivity);
     }
   }
 

@@ -664,6 +664,37 @@ button {
     margin-left: 4px;
 }
 
+/* Live Claude Code/Codex activity under a tab's title (see setTabActivity). */
+.tab.has-activity {
+    flex-wrap: wrap;
+    row-gap: 3px;
+}
+
+/* The activity line carries its own pulsing dot; the title-row one would
+   otherwise wrap onto a line of its own. */
+.tab.has-activity::after {
+    display: none;
+}
+
+.tab-activity {
+    flex-basis: 100%;
+    grid-column: 1 / -1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--accent-primary);
+    font-size: 10px;
+    font-weight: 500;
+    line-height: 1.35;
+}
+
+.tab-activity::before {
+    content: '●';
+    margin-right: 4px;
+    animation: pulse 1s ease-in-out infinite;
+}
+
 /* Every remote task is presented as the same offload affordance rather than
    as a distinct worker in a fleet. */
 .tab.pack .tab-title::before {
@@ -2272,6 +2303,82 @@ a[href^="alpaca://conv/"] {
 @keyframes answer-time-pulse {
     0%, 100% { opacity: 1; }
     50% { opacity: 0.45; }
+}
+
+/* What a Claude Code/Codex turn is doing right now. Sits at the end of the
+   in-flight answer and is removed when the turn ends; the spinner and the
+   per-activity counter keep it visibly alive through long silent tools. */
+.agent-activity {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    max-width: 100%;
+    margin: 10px 0 4px;
+    padding: 6px 10px;
+    border: 1px solid var(--border-color);
+    border-left: 3px solid var(--accent-primary);
+    border-radius: 6px;
+    background: var(--bg-secondary);
+    color: var(--text-secondary);
+    font-family: var(--font-ui);
+    font-size: 12px;
+    user-select: none;
+}
+
+.agent-activity[data-state="tool"] {
+    border-left-color: var(--warning-color);
+}
+
+.agent-activity[data-state="writing"] {
+    border-left-color: var(--success-color);
+}
+
+.agent-activity-spinner {
+    flex-shrink: 0;
+    width: 12px;
+    height: 12px;
+    border: 2px solid var(--border-light);
+    border-top-color: var(--accent-primary);
+    border-radius: 50%;
+    animation: agent-activity-spin 0.9s linear infinite;
+}
+
+.agent-activity[data-state="tool"] .agent-activity-spinner {
+    border-top-color: var(--warning-color);
+}
+
+.agent-activity-label {
+    flex-shrink: 0;
+    white-space: nowrap;
+}
+
+.agent-activity-label strong {
+    color: var(--text-primary);
+    font-weight: 600;
+}
+
+.agent-activity-detail {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: var(--code-bg);
+    color: var(--text-primary);
+    font-family: var(--font-mono);
+    font-size: 11px;
+}
+
+.agent-activity-elapsed {
+    flex-shrink: 0;
+    margin-left: auto;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-muted);
+}
+
+@keyframes agent-activity-spin {
+    to { transform: rotate(360deg); }
 }
 
 /* Where the turn's wall time actually went. */

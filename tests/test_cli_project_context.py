@@ -861,6 +861,16 @@ def test_cli_mcp_config_keeps_the_socket_for_a_pack_tab(tmp_path: Path) -> None:
     assert "ALPACA_ARTIFACT_ROOT" not in env
 
 
+def _activity(agent: str, state: str, tool: str = "", detail: str = "") -> dict:
+    return {
+        "type": "cli_activity",
+        "agent": agent,
+        "state": state,
+        "tool": tool,
+        "detail": detail,
+    }
+
+
 def test_claude_cli_mirrors_its_own_tool_calls_as_folds() -> None:
     """The CLI runs these itself, so Alpaca never dispatched them and had
     nothing to fold -- the turn rendered as bare prose with the work
@@ -910,6 +920,8 @@ def test_claude_cli_mirrors_its_own_tool_calls_as_folds() -> None:
         events = list(ClaudeCodeCLIClient().stream_complete())
 
     assert events == [
+        _activity("Claude Code", "starting"),
+        _activity("Claude Code", "tool", "Read", "/tmp/a.py"),
         {
             "type": "alpaca_tool_event",
             "id": "toolu_01",
@@ -917,6 +929,7 @@ def test_claude_cli_mirrors_its_own_tool_calls_as_folds() -> None:
             "arguments": {"file_path": "/tmp/a.py"},
             "result": "print(1)",
         },
+        _activity("Claude Code", "thinking"),
     ]
 
 
@@ -965,7 +978,12 @@ def test_claude_cli_leaves_alpaca_mcp_calls_to_their_own_side_channel() -> None:
     ):
         events = list(ClaudeCodeCLIClient().stream_complete())
 
-    assert events == []
+    # No fold, but the call is still visible as live activity while it runs.
+    assert events == [
+        _activity("Claude Code", "starting"),
+        _activity("Claude Code", "tool", "alpaca-media · view_image", "a.png"),
+        _activity("Claude Code", "thinking"),
+    ]
 
 
 def test_claude_cli_tool_folds_are_bounded_and_never_empty() -> None:

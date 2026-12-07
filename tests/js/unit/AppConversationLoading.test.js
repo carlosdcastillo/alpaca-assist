@@ -227,6 +227,7 @@ describe("whole-turn Stop control", () => {
       stopAnswerTimer() {},
       appendContent() {},
       setAnswerTiming() {},
+      clearAgentActivity() {},
     };
     for (const name of [
       "_startStatusTicker",

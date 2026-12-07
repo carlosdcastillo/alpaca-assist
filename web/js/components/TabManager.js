@@ -587,6 +587,30 @@ class TabManager {
   }
 
   /**
+   * Show what a Claude Code/Codex turn is doing under the tab title, so a
+   * background tab's progress is visible without switching to it. Pass null
+   * to remove the line.
+   */
+  setTabActivity(tabId, text) {
+    const tab = this.tabs.get(tabId);
+    if (!tab) return;
+    let line = tab.button.querySelector(".tab-activity");
+    if (!text) {
+      line?.remove();
+      tab.button.classList.remove("has-activity");
+      return;
+    }
+    if (!line) {
+      line = document.createElement("span");
+      line.className = "tab-activity";
+      tab.button.appendChild(line);
+    }
+    tab.button.classList.add("has-activity");
+    line.textContent = text;
+    line.title = text;
+  }
+
+  /**
    * Check if tab is streaming
    */
   isTabStreaming(tabId) {
