@@ -394,6 +394,38 @@ describe("ChatDisplay", () => {
       expect(container.scrollTop).toBe(100);
     });
 
+    it("titles a call fold with its tool and the argument that says what it did", () => {
+      const title = (call) => {
+        const fold = document.createElement("tool-fold");
+        fold.setAttribute("data-type", "call");
+        fold.setBody(JSON.stringify({ tool_call: call }));
+        container.append(fold);
+        return fold.shadowRoot.querySelector(".fold-title").textContent;
+      };
+
+      expect(
+        title({
+          name: "Bash",
+          arguments: { description: "Count", command: "wc -l\n  notes.txt" },
+        }),
+      ).toBe("Tool Call: Bash · wc -l notes.txt");
+      expect(
+        title({
+          name: "mcp__alpaca-pack-tasks__list_pack_targets",
+          arguments: {},
+        }),
+      ).toBe("Tool Call: alpaca-pack-tasks · list_pack_targets");
+      // Ordinary models may send arguments as a JSON string.
+      expect(
+        title({ name: "read_file", arguments: '{"path": "a.py", "n": 3}' }),
+      ).toBe("Tool Call: read_file · a.py");
+      // A command is text, never markup.
+      expect(
+        title({ name: "shell", arguments: { command: "echo <b>hi</b>" } }),
+      ).toBe("Tool Call: shell · echo <b>hi</b>");
+      expect(container.querySelector("b")).toBeNull();
+    });
+
     it("loads a folded screenshot only when opened and preserves it on moves", () => {
       const fold = document.createElement("tool-fold");
       fold.setAttribute("data-type", "result");

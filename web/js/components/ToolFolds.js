@@ -54,12 +54,52 @@ class ToolFold extends HTMLElement {
    */
   _titleText() {
     const type = this.getAttribute("data-type") || "call";
-    const toolName = type === "call" ? this._extractToolName() : null;
-    return type === "call"
-      ? toolName
-        ? `Tool Call: ${toolName}`
-        : "Tool Call"
-      : "Tool Result";
+    if (type !== "call") return "Tool Result";
+    const call = this._parsedCall();
+    if (!call || !call.name) return "Tool Call";
+    const detail = ToolFold.callDetail(call.arguments);
+    const name = ToolFold.displayName(call.name);
+    return detail ? `Tool Call: ${name} · ${detail}` : `Tool Call: ${name}`;
+  }
+
+  /**
+   * `mcp__server__tool` (how Claude Code and Codex name MCP tools) reads as
+   * `server · tool`; every other name is shown as is.
+   */
+  static displayName(name) {
+    if (!name.startsWith("mcp__")) return name;
+    const rest = name.slice("mcp__".length);
+    const sep = rest.indexOf("__");
+    return sep < 0 ? rest : `${rest.slice(0, sep)} · ${rest.slice(sep + 2)}`;
+  }
+
+  /**
+   * The one argument that says what a call did, such as Bash's command or
+   * Read's file_path, collapsed to a single line. Same keys, in the same
+   * order, as the live activity pill (_CLI_ACTIVITY_DETAIL_KEYS in
+   * anthropic_ollama_server.py), so the fold names what the pill showed.
+   */
+  static callDetail(args) {
+    if (typeof args === "string") {
+      try {
+        args = JSON.parse(args);
+      } catch (e) {
+        return "";
+      }
+    }
+    if (!args || typeof args !== "object") return "";
+    const pick = (value) =>
+      typeof value === "string" && value.trim() ? value : null;
+    let value = null;
+    for (const key of ToolFold.DETAIL_KEYS) {
+      value = pick(args[key]);
+      if (value) break;
+    }
+    if (!value) value = Object.values(args).map(pick).find(Boolean) || "";
+    const text = value.split(/\s+/).filter(Boolean).join(" ");
+    return text.length > ToolFold.DETAIL_MAX_CHARS
+      ? `${text.slice(0, ToolFold.DETAIL_MAX_CHARS - 1)}…`
+      : text;
   }
 
   /**
@@ -252,19 +292,19 @@ class ToolFold extends HTMLElement {
   }
 
   /**
-   * Extract tool name from JSON content
+   * The {name, arguments} call this fold shows, or null if it has none
    */
-  _extractToolName() {
+  _parsedCall() {
     if (!this._bodyText) return null;
     try {
       const parsed = JSON.parse(this._bodyText);
-      // Handle {"tool_call": {"name": "...", ...}} format
-      if (parsed.tool_call && parsed.tool_call.name) {
-        return parsed.tool_call.name;
+      // Handle {"tool_call": {"name": "...", "arguments": {...}}} format
+      if (parsed && parsed.tool_call && parsed.tool_call.name) {
+        return parsed.tool_call;
       }
       // Handle {"name": "...", ...} format (direct)
-      if (parsed.name) {
-        return parsed.name;
+      if (parsed && parsed.name) {
+        return parsed;
       }
     } catch (e) {
       // Not valid JSON or no name field
@@ -281,8 +321,8 @@ class ToolFold extends HTMLElement {
     const type = this.getAttribute("data-type") || "call";
     const answerIndex = this.getAttribute("data-answer-index") || "0";
 
-    const titleText = this._titleText();
-
+    // The title is filled in by _updateTitle via textContent: it can carry a
+    // shell command or file path, which must never be parsed as HTML.
     this.shadowRoot.innerHTML = `
             <style>
                 :host {
@@ -317,7 +357,11 @@ class ToolFold extends HTMLElement {
 
                 .fold-title {
                     flex: 1;
+                    min-width: 0;
                     font-weight: 500;
+                    overflow: hidden;
+                    text-overflow: ellipsis;
+                    white-space: nowrap;
                 }
 
                 .fold-duration {
@@ -471,7 +515,7 @@ class ToolFold extends HTMLElement {
             </style>
             <div class="fold-header">
                 <span class="fold-icon">${type === "call" ? "🔧" : "📦"}</span>
-                <span class="fold-title">${titleText}</span>
+                <span class="fold-title"></span>
                 <span class="fold-duration"></span>
                 <span class="fold-arrow ${
                   this.expanded ? "expanded" : ""
@@ -732,6 +776,18 @@ class ToolFold extends HTMLElement {
     return this.expanded;
   }
 }
+
+ToolFold.DETAIL_KEYS = [
+  "command",
+  "description",
+  "file_path",
+  "path",
+  "pattern",
+  "query",
+  "url",
+  "prompt",
+];
+ToolFold.DETAIL_MAX_CHARS = 100;
 
 // Register the custom element
 try {

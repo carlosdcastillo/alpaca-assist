@@ -986,6 +986,149 @@ def test_claude_cli_leaves_alpaca_mcp_calls_to_their_own_side_channel() -> None:
     ]
 
 
+def test_claude_cli_folds_pack_task_calls_which_report_nothing_themselves() -> None:
+    """alpaca-pack-tasks writes no side-channel record, so hiding it like the
+    self-reporting alpaca servers made every child-task start invisible."""
+    cli_events = [
+        {
+            "type": "assistant",
+            "message": {
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "id": "toolu_03",
+                        "name": "mcp__alpaca-pack-tasks__start_pack_task",
+                        "input": {"prompt": "Fix the build"},
+                    },
+                ],
+            },
+        },
+        {
+            "type": "user",
+            "message": {
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": "toolu_03",
+                        "content": '{"task_id": "t1"}',
+                    },
+                ],
+            },
+        },
+    ]
+
+    with (
+        patch(
+            "anthropic_ollama_server._build_claude_mcp_config_file",
+            return_value=None,
+        ),
+        patch(
+            "anthropic_ollama_server._run_cli_jsonl",
+            return_value=iter(cli_events),
+        ),
+    ):
+        events = list(ClaudeCodeCLIClient().stream_complete())
+
+    folds = [e for e in events if e["type"] == "alpaca_tool_event"]
+    assert folds == [
+        {
+            "type": "alpaca_tool_event",
+            "id": "toolu_03",
+            "name": "mcp__alpaca-pack-tasks__start_pack_task",
+            "arguments": {"prompt": "Fix the build"},
+            "result": '{"task_id": "t1"}',
+        },
+    ]
+
+
+def test_codex_cli_mirrors_its_completed_tool_items_as_folds() -> None:
+    """Event shapes copied from a real codex-cli 0.177.4 --json run."""
+    cli_events = [
+        {"type": "thread.started", "thread_id": "th1"},
+        {"type": "turn.started"},
+        {
+            "type": "item.completed",
+            "item": {
+                "id": "item_3",
+                "type": "command_execution",
+                "command": "/bin/bash -lc 'ls missing-file'",
+                "aggregated_output": "ls: cannot access 'missing-file'\n",
+                "exit_code": 2,
+                "status": "failed",
+            },
+        },
+        {
+            "type": "item.completed",
+            "item": {
+                "id": "item_4",
+                "type": "mcp_tool_call",
+                "server": "simple-tools",
+                "tool": "summarize_python_file",
+                "arguments": {"file_path": "/w/greet.py"},
+                "result": {"content": [{"type": "text", "text": "1 function"}]},
+                "error": None,
+                "status": "completed",
+            },
+        },
+        {
+            "type": "item.completed",
+            "item": {
+                "id": "item_5",
+                "type": "mcp_tool_call",
+                "server": "alpaca-media",
+                "tool": "view_image",
+                "arguments": {"path": "a.png"},
+                "result": {"content": [{"type": "text", "text": "sentinel"}]},
+                "status": "completed",
+            },
+        },
+        {
+            "type": "item.completed",
+            "item": {
+                "id": "item_7",
+                "type": "file_change",
+                "changes": [
+                    {"path": "/w/f.txt", "kind": "update"},
+                    {"path": "/w/new.txt", "kind": "add"},
+                ],
+                "status": "completed",
+            },
+        },
+    ]
+
+    with patch(
+        "anthropic_ollama_server._run_cli_jsonl",
+        return_value=iter(cli_events),
+    ):
+        events = list(CodexCLIClient().stream_complete())
+
+    folds = [e for e in events if e["type"] == "alpaca_tool_event"]
+    assert folds == [
+        {
+            "type": "alpaca_tool_event",
+            "id": "th1-item_3",
+            "name": "shell",
+            "arguments": {"command": "ls missing-file"},
+            "result": "[tool error]\n[exit code 2]\nls: cannot access 'missing-file'\n",
+        },
+        {
+            "type": "alpaca_tool_event",
+            "id": "th1-item_4",
+            "name": "mcp__simple-tools__summarize_python_file",
+            "arguments": {"file_path": "/w/greet.py"},
+            "result": "1 function",
+        },
+        # alpaca-media (item_5) folds itself through the side channel.
+        {
+            "type": "alpaca_tool_event",
+            "id": "th1-item_7",
+            "name": "edit_files",
+            "arguments": {"path": "/w/f.txt, /w/new.txt"},
+            "result": "update /w/f.txt\nadd /w/new.txt",
+        },
+    ]
+
+
 def test_claude_cli_tool_folds_are_bounded_and_never_empty() -> None:
     """Every fold is persisted and replayed on each later turn, so an
     unbounded `Read` of a large file gets paid for repeatedly.

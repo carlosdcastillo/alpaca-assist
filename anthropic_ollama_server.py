@@ -13,6 +13,7 @@ import os
 import queue
 import random
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -2130,12 +2131,21 @@ def _run_cli_jsonl(
                 print(msg.encode("ascii", errors="replace").decode("ascii"))
 
 
-# The alpaca-* MCP servers write their own completed-call records to the
-# ALPACA_CLI_MEDIA_EVENTS side channel (see cli_media_mcp_server._record_event
-# and friends), because their results carry sentinels Alpaca has to render
-# specially. Forwarding the CLI's view of those same calls as well would
-# render every one of them twice.
-_ALPACA_MCP_TOOL_PREFIX = "mcp__alpaca-"
+# The alpaca-media, -surface and -artifact MCP servers write their own
+# completed-call records to the ALPACA_CLI_MEDIA_EVENTS side channel (see
+# cli_media_mcp_server._record_event and friends), because their results
+# carry sentinels Alpaca has to render specially. Forwarding the CLI's view
+# of those same calls as well would render every one of them twice.
+# alpaca-pack-tasks writes no such record, so its calls are forwarded like
+# any other MCP server's; hiding them hid every child-task start.
+_SELF_REPORTING_MCP_SERVERS = frozenset(
+    ("alpaca-media", "alpaca-surface", "alpaca-artifact"),
+)
+
+
+def _mcp_server_reports_itself(server: str) -> bool:
+    return server in _SELF_REPORTING_MCP_SERVERS
+
 
 # Every fold here is persisted into the conversation and replayed on each
 # later turn, so an unbounded `Read` of a large file would be paid for
@@ -2214,7 +2224,10 @@ def _record_cli_tool_uses(
             continue
         name = str(block.get("name") or "tool")
         tool_id = str(block.get("id") or "")
-        if not tool_id or name.startswith(_ALPACA_MCP_TOOL_PREFIX):
+        server = name[len("mcp__") :].partition("__")[0]
+        if not tool_id or (
+            name.startswith("mcp__") and _mcp_server_reports_itself(server)
+        ):
             continue
         pending[tool_id] = (name, block.get("input") or {})
 
@@ -2315,7 +2328,12 @@ def _codex_item_activity(item: dict[str, Any]) -> dict[str, Any] | None:
     if item_type in ("agent_message", "assistant_message"):
         return _cli_activity("Codex", "writing")
     if item_type == "command_execution":
-        return _cli_activity("Codex", "tool", "shell", item.get("command"))
+        return _cli_activity(
+            "Codex",
+            "tool",
+            "shell",
+            _unwrap_codex_shell(str(item.get("command") or "")),
+        )
     if item_type == "mcp_tool_call":
         server = str(item.get("server") or "")
         tool = str(item.get("tool") or item.get("name") or "tool")
@@ -2340,6 +2358,94 @@ def _codex_item_activity(item: dict[str, Any]) -> dict[str, Any] | None:
     return None
 
 
+def _unwrap_codex_shell(command: str) -> str:
+    """``/bin/bash -lc 'wc -l notes.txt'`` → ``wc -l notes.txt``."""
+    try:
+        parts = shlex.split(command)
+    except ValueError:
+        return command
+    if (
+        len(parts) == 3
+        and os.path.basename(parts[0]) in ("bash", "sh", "zsh")
+        and parts[1] in ("-c", "-lc")
+    ):
+        return parts[2]
+    return command
+
+
+def _codex_item_tool_event(
+    item: dict[str, Any],
+    thread_id: str,
+) -> dict[str, Any] | None:
+    """Turn a completed codex ``--json`` tool item into a completed-call event.
+
+    The same event ClaudeCodeCLIClient emits from _drain_cli_tool_results, so
+    Codex's tool calls become ordinary persisted call/result folds instead of
+    living only in the transient activity pill. Codex numbers items per run
+    (item_0, item_1, ...), so the id is prefixed with the run's thread id to
+    stay unique across the turns of one conversation.
+    """
+    item_type = item.get("type")
+    failed = item.get("status") == "failed"
+    if item_type == "command_execution":
+        name = "shell"
+        arguments: dict[str, Any] = {
+            "command": _unwrap_codex_shell(str(item.get("command") or "")),
+        }
+        text = str(item.get("aggregated_output") or "")
+        exit_code = item.get("exit_code")
+        if exit_code not in (None, 0):
+            text = f"[exit code {exit_code}]\n{text}"
+        result = _cli_tool_result_text({"content": text, "is_error": failed})
+    elif item_type == "mcp_tool_call":
+        server = str(item.get("server") or "")
+        if _mcp_server_reports_itself(server):
+            return None
+        name = f"mcp__{server}__{item.get('tool') or item.get('name') or 'tool'}"
+        arguments = item.get("arguments") or {}
+        error = item.get("error")
+        if error:
+            message = error.get("message") if isinstance(error, dict) else error
+            block = {"content": str(message or error), "is_error": True}
+        else:
+            outcome = item.get("result")
+            block = {
+                "content": (
+                    outcome.get("content") if isinstance(outcome, dict) else outcome
+                ),
+                "is_error": failed,
+            }
+        result = _cli_tool_result_text(block)
+    elif item_type == "file_change":
+        changes = [c for c in item.get("changes") or [] if isinstance(c, dict)]
+        name = "edit_files"
+        arguments = {"path": ", ".join(str(c.get("path")) for c in changes)}
+        result = _cli_tool_result_text(
+            {
+                "content": "\n".join(
+                    f"{c.get('kind') or 'change'} {c.get('path')}" for c in changes
+                ),
+                "is_error": failed,
+            },
+        )
+    elif item_type == "web_search":
+        name = "web_search"
+        arguments = {"query": str(item.get("query") or "")}
+        rest = {k: v for k, v in item.items() if k not in ("id", "type", "query")}
+        result = _cli_tool_result_text(
+            {"content": json.dumps(rest, ensure_ascii=False) if rest else ""},
+        )
+    else:
+        return None
+    return {
+        "type": "alpaca_tool_event",
+        "id": f"{thread_id}-{item.get('id')}" if thread_id else str(item.get("id")),
+        "name": name,
+        "arguments": _bound_cli_tool_arguments(arguments),
+        "result": result,
+    }
+
+
 class ClaudeCodeCLIClient:
     """Routes chat turns through the locally-installed `claude` CLI in
     headless mode, spending the logged-in Claude Code subscription's
@@ -2351,8 +2457,9 @@ class ClaudeCodeCLIClient:
     (see _drain_cli_tool_results) — reporting, not dispatch: these arrive on
     the completed-call side channel that chat_tab_processor renders without
     ever handing to Alpaca's own tool executor, so there is no double
-    execution. Only the alpaca-* MCP servers are skipped there, since they
-    already publish their own richer events on that same channel.
+    execution. Only the self-reporting alpaca MCP servers (media, surface,
+    artifact) are skipped there, since they already publish their own richer
+    events on that same channel.
 
     Runs with --dangerously-skip-permissions because headless mode has no
     TTY to answer an interactive permission prompt on — it would just
@@ -2619,9 +2726,10 @@ class CodexCLIClient:
     alpaca-assist's MCP config (plus the built-in media bridge) into repeated
     `-c mcp_servers.<name>...` overrides for each run.
 
-    Same rationale as ClaudeCodeCLIClient for suppressing tool-call
-    content: tool execution happens inside codex's own agent loop, not
-    this app's tool executor.
+    Same rationale as ClaudeCodeCLIClient for tool calls: codex executes
+    them in its own agent loop, and each completed shell command, MCP call,
+    file change, and web search is only reported back as call/result folds
+    (see _codex_item_tool_event), never dispatched to this app's executor.
     """
 
     def stream_complete(
@@ -2688,6 +2796,7 @@ class CodexCLIClient:
 
         yielded_start = False
         forwarded_agent_message = False
+        thread_id = ""
         try:
             yield _cli_activity("Codex", "starting")
             for line in _run_cli_jsonl(
@@ -2709,7 +2818,9 @@ class CodexCLIClient:
                     continue
 
                 item = line.get("item")
-                if line.get("type") == "turn.started":
+                if line.get("type") == "thread.started":
+                    thread_id = str(line.get("thread_id") or "")
+                elif line.get("type") == "turn.started":
                     yield _cli_activity("Codex", "thinking")
                 elif line.get("type") == "item.started" and isinstance(item, dict):
                     activity = _codex_item_activity(item)
@@ -2720,6 +2831,9 @@ class CodexCLIClient:
                     and isinstance(item, dict)
                     and item.get("type") not in ("agent_message", "assistant_message")
                 ):
+                    tool_event = _codex_item_tool_event(item, thread_id)
+                    if tool_event is not None:
+                        yield tool_event
                     # A tool or reasoning step ended; codex is deciding what
                     # to do next until the next item starts.
                     yield _cli_activity("Codex", "thinking")
