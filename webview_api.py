@@ -1113,15 +1113,9 @@ class WebViewAPI:
         return None
 
     def attach_image(self) -> dict[str, Any]:
-        """Open a native file dialog for selecting an image and return base64 data.
-
-        Returns:
-            {"success": True, "data": base64_string, "mime_type": mime_type, "filename": name}
-            or {"success": False, "error": message, "cancelled": True} if user cancelled
-        """
+        """Return valid images in picker order and report any skipped files."""
         try:
             import base64
-            import os
 
             import webview as _wv
 
@@ -1130,6 +1124,7 @@ class WebViewAPI:
 
             result = self._window.create_file_dialog(
                 _wv.OPEN_DIALOG,
+                allow_multiple=True,
                 file_types=(
                     "Image files (*.jpg;*.jpeg;*.png;*.gif;*.webp)",
                     "JPEG (*.jpg;*.jpeg)",
@@ -1140,41 +1135,43 @@ class WebViewAPI:
                 ),
             )
 
-            # User cancelled
-            if not result or len(result) == 0:
+            if not result:
                 return {"success": False, "cancelled": True}
 
-            file_path = result[0]
-            filename = os.path.basename(file_path)
+            images = []
+            errors = []
+            for path in map(Path, result):
+                if path.suffix.lower() not in (
+                    ".jpg",
+                    ".jpeg",
+                    ".png",
+                    ".gif",
+                    ".webp",
+                ):
+                    errors.append(f"{path.name}: unsupported format")
+                    continue
+                try:
+                    image_bytes = path.read_bytes()
+                except OSError as exc:
+                    errors.append(f"{path.name}: {exc.strerror}")
+                    continue
 
-            # Validate extension
-            ext = file_path.rsplit(".", 1)[-1].lower() if "." in file_path else ""
-            if ext not in ("jpg", "jpeg", "png", "gif", "webp"):
-                return {"success": False, "error": f"Unsupported image format: {ext}"}
-
-            # Read and validate image
-            try:
-                with open(file_path, "rb") as fh:
-                    image_bytes = fh.read()
-            except OSError as exc:
-                return {"success": False, "error": f"Error reading file: {exc}"}
-
-            # Detect MIME type from magic bytes
-            mime_type = self._detect_image_mime(image_bytes)
-            if mime_type is None:
-                return {
-                    "success": False,
-                    "error": "Unsupported image format (invalid image data)",
-                }
-
-            # Encode to base64
-            b64_data = base64.b64encode(image_bytes).decode("utf-8")
+                mime_type = self._detect_image_mime(image_bytes)
+                if mime_type is None:
+                    errors.append(f"{path.name}: invalid image data")
+                    continue
+                images.append(
+                    {
+                        "data": base64.b64encode(image_bytes).decode("ascii"),
+                        "mime_type": mime_type,
+                        "filename": path.name,
+                    },
+                )
 
             return {
-                "success": True,
-                "data": b64_data,
-                "mime_type": mime_type,
-                "filename": filename,
+                "success": bool(images),
+                "images": images,
+                "error": "; ".join(errors),
             }
 
         except Exception as e:

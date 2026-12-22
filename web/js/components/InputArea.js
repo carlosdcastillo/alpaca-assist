@@ -110,7 +110,7 @@ class InputArea {
   }
 
   /**
-   * Attach images - opens native file dialog and adds selected image to pending list
+   * Add the selected images to the pending list.
    */
   async _attachImages() {
     // Don't allow attaching while streaming
@@ -134,15 +134,14 @@ class InputArea {
         return;
       }
 
-      // Add the image to the pending list
-      this.attachedImages.push({
-        data: result.data,
-        mime_type: result.mime_type,
-        filename: result.filename,
-      });
-
+      const { images, error } = result;
+      this.attachedImages.push(...images);
       this._updateAttachButton();
-      this.setStatus(`Attached: ${result.filename}`);
+      const summary =
+        images.length === 1 ? images[0].filename : `${images.length} images`;
+      this.setStatus(
+        `Attached: ${summary}${error ? `; skipped ${error}` : ""}`,
+      );
       setTimeout(() => this.setStatus(""), 3000);
     } catch (e) {
       console.error("Error attaching image:", e);

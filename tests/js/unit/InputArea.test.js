@@ -290,12 +290,40 @@ describe("InputArea", () => {
       expect(inputArea.attachedImages).toHaveLength(0);
     });
 
+    it("sends the full batch once even after cancelling a second picker", async () => {
+      const images = [
+        { data: "first", mime_type: "image/png", filename: "first.png" },
+        { data: "last", mime_type: "image/gif", filename: "last.gif" },
+      ];
+      mockApi.attach_image = jest
+        .fn()
+        .mockResolvedValueOnce({
+          success: true,
+          images,
+          error: "broken.jpg: invalid image data",
+        })
+        .mockResolvedValueOnce({ success: false, cancelled: true });
+      const send = jest.fn();
+      inputArea.onSend(send);
+      inputArea.setValue("Compare");
+      inputArea.attachBtn.click();
+      await Promise.resolve();
+      expect(inputArea.statusEl.textContent).toContain("skipped broken.jpg");
+      inputArea.attachBtn.click();
+      await Promise.resolve();
+      expect(inputArea.attachBtn.textContent.trim()).toBe("2");
+      inputArea.sendBtn.click();
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(send).toHaveBeenCalledWith("Compare", images);
+      expect(inputArea.attachedImages).toEqual([]);
+    });
+
     it("keeps the attachment icon while adding and clearing the image count", async () => {
       mockApi.attach_image = jest.fn().mockResolvedValue({
         success: true,
-        data: "image-data",
-        mime_type: "image/png",
-        filename: "image.png",
+        images: [
+          { data: "image-data", mime_type: "image/png", filename: "image.png" },
+        ],
       });
       const button = document.getElementById("attach-btn");
 
