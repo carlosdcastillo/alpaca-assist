@@ -378,12 +378,33 @@ class TestProcessStreamException:
 
 
 class TestProcessStreamStopFlag:
+    def test_closing_a_blocked_read_is_a_stop_not_a_stream_error(self) -> None:
+        processor, chat, api = _make_processor()
+        flag = _stop_flag()
+
+        def interrupted():
+            yield json.dumps({"message": {"content": "partial"}, "done": False})
+            flag.set()
+            raise AttributeError("'NoneType' object has no attribute 'read1'")
+
+        response = _make_response(200, [])
+        _set_raw_lines(response, interrupted())
+        processor.process_stream(response, 0, flag)
+        chat.chat_state.append_to_answer.assert_called_with(
+            0,
+            "\n\n*[Stopped by user]*",
+        )
+        api.on_streaming_end.assert_called_once_with("tab-1", 0)
+
     def test_stop_flag_set_before_loop_skips_content(self) -> None:
-        processor, mock_chat, _ = _make_processor()
+        processor, mock_chat, api = _make_processor()
         flag = _stop_flag()
         flag.set()
         lines = _lines({"message": {"content": "should not appear"}, "done": True})
-        processor.process_stream(_make_response(200, lines), 0, flag)
+        response = _make_response(200, lines)
+        processor.process_stream(response, 0, flag)
+        response.close.assert_called_once()
+        api.on_content_update.assert_not_called()
         mock_chat.chat_state.append_to_answer.assert_not_called()
 
     def test_stop_flag_mid_stream_still_emits_streaming_end(self) -> None:
@@ -458,7 +479,7 @@ def test_cli_activity_reaches_the_ui_before_the_stream_says_anything_else() -> N
             self.wfile.flush()
             tool_finished.wait(timeout=10)
             self.wfile.write(
-                json.dumps({"message": {"content": ""}, "done": True}).encode() + b"\n"
+                json.dumps({"message": {"content": ""}, "done": True}).encode() + b"\n",
             )
 
         def log_message(self, *args: Any) -> None:

@@ -35,13 +35,24 @@ class UpdatePoller {
   async _pollLoop() {
     while (this._running) {
       try {
-        await this._pollOnce();
+        await this.flush();
       } catch (e) {
         console.error("Polling error:", e);
       }
 
       // Wait before next poll
       await new Promise((resolve) => setTimeout(resolve, this.intervalMs));
+    }
+  }
+
+  // Drain a fresh batch after any poll already in flight, in bridge order.
+  async flush() {
+    while (this._pollPromise) await this._pollPromise;
+    this._pollPromise = this._pollOnce();
+    try {
+      await this._pollPromise;
+    } finally {
+      this._pollPromise = null;
     }
   }
 

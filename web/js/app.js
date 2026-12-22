@@ -4,6 +4,8 @@
  * This is the main entry point for the web frontend. It coordinates all
  * components and handles communication with the Python backend.
  */
+const AUTO_POP_MS = 2000;
+
 class AlpacaApp {
   constructor() {
     // API bridge
@@ -2166,6 +2168,13 @@ class AlpacaApp {
 
     // Update window title
     const tab = this.tabManager.getTab(tabId);
+    if (tab?.pendingDraft) {
+      this.inputArea.restoreMessage(
+        tab.pendingDraft.text,
+        tab.pendingDraft.images,
+      );
+      delete tab.pendingDraft;
+    }
     if (tab?.turnInProgress && tab.agentActivity) {
       this.chatDisplay.setAgentActivity(
         tab.agentActivity.answerIndex,
@@ -2579,7 +2588,10 @@ class AlpacaApp {
    * Handle send message
    */
   async _onSendMessage(text, images) {
-    if (!this.currentTabId || !text.trim()) return;
+    const tabId = this.currentTabId;
+    const tab = this.tabManager.getTab(tabId);
+    if (!tab || !text.trim()) return;
+    const started = performance.now();
 
     // Transform image data for different consumers:
     // - ChatDisplay.addQuestion needs data URI strings (data:image/jpeg;base64,...)
@@ -2591,11 +2603,15 @@ class AlpacaApp {
 
     // Set streaming state for this tab
     this.inputArea.setStreaming(true);
-    this.tabManager.setTabStreaming(this.currentTabId, true);
+    this.tabManager.setTabStreaming(tabId, true);
 
     // Send to Python (fast call, just starts a thread)
     try {
-      await this.api.send_message(this.currentTabId, text, base64s);
+      const request = this.api.send_message(tabId, text, base64s);
+      tab.userSend = { started, request, images };
+      const result = await request;
+      if (!result.success) throw new Error(result.error);
+      if (tabId !== this.currentTabId) return;
       this.chatDisplay.addQuestion(text, dataUris, {
         timestamp: Date.now() / 1000,
         previousEnd: this._lastTurnEnd,
@@ -2605,14 +2621,19 @@ class AlpacaApp {
       // bubble implying it was sent — restore the text instead so it isn't
       // lost, and offer to retry the exact same send.
       console.error("Error sending message:", e);
-      this._setStreamingComplete(this.currentTabId);
-      this.inputArea.setValue(text);
+      this._setStreamingComplete(tabId);
+      if (tabId !== this.currentTabId) {
+        tab.pendingDraft = { text, images };
+        return;
+      }
+      this.inputArea.restoreMessage(text, images);
 
       const retry = await this._showMessageDialog(
         `Failed to send message: ${e.message || e}`,
         { title: "Send Failed", okText: "Retry", cancelText: "Dismiss" },
       );
-      if (retry) {
+      if (retry && tabId === this.currentTabId) {
+        this.inputArea.clear();
         await this._onSendMessage(text, images);
       }
     }
@@ -2623,13 +2644,40 @@ class AlpacaApp {
    */
   async _onStopStreaming() {
     const tabId = this.currentTabId;
-    if (!tabId) return;
+    const tab = this.tabManager.getTab(tabId);
+    if (!tab?.isStreaming || tab.stopping) return;
 
-    const isStreaming = this.tabManager.isTabStreaming(tabId);
-    if (!isStreaming) return;
-
-    await this.api.stop_streaming(tabId);
-    this._setStreamingComplete(tabId);
+    // Measure intent at the click, even if a Pack send is still in flight.
+    const send = tab.userSend;
+    const quick = send && performance.now() - send.started <= AUTO_POP_MS;
+    tab.stopping = true;
+    try {
+      // A failed send never added a turn. Popping would delete the previous one.
+      if (send && !(await send.request.catch(() => null))?.success) return;
+      const stopped = await this.api.stop_streaming(tabId);
+      if (
+        !stopped.success ||
+        !quick ||
+        tabId !== this.currentTabId ||
+        this.inputArea.getValue()
+      )
+        return;
+      const result = await this.api.pop_conversation(tabId);
+      if (!result.success || !result.popped) return;
+      if (tabId === this.currentTabId) {
+        this.inputArea.restoreMessage(result.question, send.images);
+      } else {
+        tab.pendingDraft = { text: result.question, images: send.images };
+      }
+      // Stop queues final text and timing separately from its bridge response.
+      // Apply them before rebuilding, or they recreate an orphan answer.
+      await this.updatePoller.flush();
+      await this._reloadConversationDisplay(tabId);
+    } finally {
+      tab.stopping = false;
+      this._setStreamingComplete(tabId);
+      if (tabId === this.currentTabId) this._updateStatusBar();
+    }
   }
 
   /**
@@ -2637,7 +2685,10 @@ class AlpacaApp {
    */
   _setStreamingComplete(tabId) {
     const tab = this.tabManager.getTab(tabId);
+    // Stop also emits completion callbacks. Keep Send locked until Pop finishes.
+    if (tab?.stopping) return;
     if (tab) {
+      tab.userSend = null;
       tab.turnInProgress = false;
       tab.agentActivity = null;
     }

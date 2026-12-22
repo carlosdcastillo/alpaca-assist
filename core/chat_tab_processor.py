@@ -33,7 +33,10 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-def _iter_lines_as_they_arrive(response: requests.Response) -> Any:
+def _iter_lines_as_they_arrive(
+    response: requests.Response,
+    stop_flag: threading.Event,
+) -> Any:
     """Yield each NDJSON line of a streaming response as soon as it arrives.
 
     ``response.iter_lines()`` reads fixed 512-byte chunks and blocks until a
@@ -45,7 +48,16 @@ def _iter_lines_as_they_arrive(response: requests.Response) -> Any:
     raw newline byte is UTF-8 safe: it never occurs inside a multibyte char.
     """
     pending = b""
-    while chunk := response.raw.read1(65536, decode_content=True):
+    while not stop_flag.is_set():
+        try:
+            chunk = response.raw.read1(65536, decode_content=True)
+        except Exception:
+            # Stop closes the response concurrently with this blocking read.
+            if stop_flag.is_set():
+                return
+            raise
+        if not chunk:
+            break
         pending += chunk
         *lines, pending = pending.split(b"\n")
         for line in lines:
@@ -116,6 +128,11 @@ class StreamProcessor:
         up appending to the same answer concurrently, interleaving their
         content character-range by character-range.
         """
+        # Stop may have already finished and popped this turn while waiting
+        # for response headers. Don't emit a second completion for it.
+        if stop_flag.is_set():
+            response.close()
+            return
         if self._tool_handler:
             self._tool_handler.mark_stream_active()
         try:
@@ -189,7 +206,7 @@ class StreamProcessor:
         _watchdog_thread.start()
 
         try:
-            for line in _iter_lines_as_they_arrive(response):
+            for line in _iter_lines_as_they_arrive(response, stop_flag):
                 _last_chunk_ts[0] = time.monotonic()  # heartbeat
                 if stop_flag.is_set():
                     logger.debug(f"[STREAM] Stop flag set, breaking stream loop")

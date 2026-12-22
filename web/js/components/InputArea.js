@@ -321,6 +321,14 @@ class InputArea {
     this.markdownInput.setValue(text);
   }
 
+  restoreMessage(text, images) {
+    const draft = this.getValue();
+    this.setValue(draft ? `${text}\n${draft}` : text);
+    this.attachedImages.unshift(...images);
+    this._updateAttachButton();
+    this.focus();
+  }
+
   /**
    * Clear input
    */

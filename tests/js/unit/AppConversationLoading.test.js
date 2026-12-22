@@ -1,4 +1,5 @@
 require("../../../web/js/app.js");
+require("../../../web/js/UpdatePoller.js");
 require("../../../web/js/components/TabManager.js");
 require("../../../web/js/components/InputArea.js");
 
@@ -239,6 +240,140 @@ describe("whole-turn Stop control", () => {
     ]) {
       app[name] = () => {};
     }
+  });
+
+  describe("quick Stop", () => {
+    let draft;
+    beforeEach(() => {
+      jest.useFakeTimers();
+      draft = "";
+      app.inputArea.markdownInput.getValue = () => draft;
+      app.inputArea.markdownInput.setValue = (text) => (draft = text);
+      app.inputArea.markdownInput.focus = jest.fn();
+      app.inputArea.attachBtn = document.createElement("button");
+      app.inputArea.attachedImages = [];
+      app.chatDisplay.addQuestion = jest.fn();
+      app.api.get_pending_js = jest.fn().mockResolvedValue([]);
+      app.updatePoller = new window.UpdatePoller(app.api);
+      app.api.send_message = jest
+        .fn()
+        .mockResolvedValue({ success: true, answer_index: 1 });
+      app.api.stop_streaming = jest.fn().mockResolvedValue({ success: true });
+      app.api.pop_conversation = jest.fn().mockResolvedValue({
+        success: true,
+        popped: true,
+        question: "Edit me",
+      });
+    });
+    afterEach(() => jest.useRealTimers());
+
+    it.each([
+      [1999, true],
+      [2000, true],
+      [2001, false],
+    ])("stops at %i ms (pop: %s)", async (ms, pop) => {
+      const images = [
+        { data: "YWJj", mime_type: "image/png", filename: "chart.png" },
+      ];
+      await app._onSendMessage("Edit me", images);
+      jest.advanceTimersByTime(ms);
+      app.onStreamingStart("parent", 1);
+      await app._onStopStreaming();
+      expect(app.api.stop_streaming).toHaveBeenCalledWith("parent");
+      expect(app.api.pop_conversation).toHaveBeenCalledTimes(pop ? 1 : 0);
+      expect(draft).toBe(pop ? "Edit me" : "");
+      expect(app.inputArea.attachedImages).toEqual(pop ? images : []);
+      expect(app.inputArea.sendBtn).not.toBeDisabled();
+    });
+
+    it("orders a double Stop behind send and uses click time even when the bridge is slow", async () => {
+      let accept;
+      app.api.send_message.mockReturnValue(
+        new Promise((resolve) => (accept = resolve)),
+      );
+      const send = app._onSendMessage("Edit me", []);
+      const first = app._onStopStreaming();
+      const second = app._onStopStreaming();
+      expect(app.api.stop_streaming).not.toHaveBeenCalled();
+      jest.advanceTimersByTime(3000);
+      accept({ success: true, answer_index: 1 });
+      await Promise.all([send, first, second]);
+      expect(app.api.stop_streaming).toHaveBeenCalledTimes(1);
+      expect(app.api.pop_conversation).toHaveBeenCalledTimes(1);
+      expect(draft).toBe("Edit me");
+    });
+
+    it("drains the in-flight batch and Stop callbacks before rebuilding the transcript", async () => {
+      await app._onSendMessage("Edit me", []);
+      let release;
+      app.api.get_pending_js
+        .mockReturnValueOnce(new Promise((resolve) => (release = resolve)))
+        .mockResolvedValueOnce(["done"]);
+      const rendered = [];
+      app.updatePoller._executeUpdate = (update) => rendered.push(update);
+      app.chatDisplay.clear = () => rendered.push("reload");
+      const poll = app.updatePoller.flush();
+      const stop = app._onStopStreaming();
+      await jest.advanceTimersByTimeAsync(50);
+      expect(app.inputArea.sendBtn).toBeDisabled();
+      release(["partial"]);
+      await Promise.all([poll, stop]);
+      expect(rendered).toEqual(["partial", "done", "reload"]);
+    });
+
+    it("never pops a previous question on a rejected send", async () => {
+      app.api.send_message.mockResolvedValue({
+        success: false,
+        error: "offline",
+      });
+      app._showMessageDialog = jest.fn().mockResolvedValue(false);
+      await Promise.all([
+        app._onSendMessage("Edit me", []),
+        app._onStopStreaming(),
+      ]);
+      expect(app.api.pop_conversation).not.toHaveBeenCalled();
+      expect(draft).toBe("Edit me");
+    });
+
+    it("leaves a follow-up draft alone", async () => {
+      await app._onSendMessage("Edit me", []);
+      draft = "Next request";
+      await app._onStopStreaming();
+      expect(draft).toBe("Next request");
+      expect(app.api.pop_conversation).not.toHaveBeenCalled();
+    });
+
+    it("restores a pending Pop only when its own tab is visible again", async () => {
+      await app._onSendMessage("Edit me", []);
+      app.api.pop_conversation.mockImplementation(async () => {
+        await app._onTabSwitched("child");
+        return { success: true, popped: true, question: "Edit me" };
+      });
+      await app._onStopStreaming();
+      expect(draft).toBe("");
+      await app._onTabSwitched("parent");
+      expect(draft).toBe("Edit me");
+    });
+
+    it("does not pop if Stop fails", async () => {
+      await app._onSendMessage("Edit me", []);
+      app.api.stop_streaming.mockResolvedValue({ success: false });
+      await app._onStopStreaming();
+      expect(app.api.pop_conversation).not.toHaveBeenCalled();
+      expect(draft).toBe("");
+    });
+
+    it("does not transfer the window to another tab or a later automated turn", async () => {
+      await app._onSendMessage("Edit me", []);
+      await app._onTabSwitched("child");
+      app.onStreamingStart("child", 0);
+      await app._onStopStreaming();
+      app.onTurnTiming("parent", 1, { completed_at: 123 });
+      await app._onTabSwitched("parent");
+      app.onStreamingStart("parent", 2);
+      await app._onStopStreaming();
+      expect(app.api.pop_conversation).not.toHaveBeenCalled();
+    });
   });
 
   it("keeps Stop enabled through invocation completion and tab switches, until the whole turn ends", async () => {
