@@ -54,6 +54,10 @@ class PackTransport:
         self._disconnect_handlers: list[Callable[[], None]] = []
         self._write_lock = threading.Lock()
         self._teardown_done = False
+        self.history_reader: Callable[[str, dict[str, Any]], dict[str, Any]] | None = (
+            None
+        )
+        self._history_slots = threading.BoundedSemaphore(4)
 
     def on_notification(
         self,
@@ -124,8 +128,52 @@ class PackTransport:
                     self._handle_response(msg)
                 elif pack_protocol.is_notification(msg):
                     self._handle_notification(msg)
+                elif pack_protocol.is_request(msg):
+                    # A full export must not block the reader handling chat RPCs.
+                    if self._history_slots.acquire(blocking=False):
+                        threading.Thread(
+                            target=self._reply_to_history_request,
+                            args=(msg,),
+                            daemon=True,
+                        ).start()
+                    else:
+                        self._write_reply(
+                            pack_protocol.encode_error_response(
+                                msg["id"],
+                                "History busy",
+                            ),
+                        )
         finally:
             self._teardown()
+
+    def _reply_to_history_request(self, msg: dict[str, Any]) -> None:
+        try:
+            try:
+                if self.history_reader is None:
+                    raise ValueError("No history reader")
+                result = self.history_reader(msg["method"], msg.get("params", {}))
+                line = pack_protocol.encode_response(msg["id"], result)
+            except Exception:
+                logger.exception("Pack history request failed")
+                line = pack_protocol.encode_error_response(
+                    msg["id"],
+                    "History request failed",
+                )
+            self._write_reply(line)
+        finally:
+            self._history_slots.release()
+
+    def _write_reply(self, line: str) -> None:
+        try:
+            self._write_line(line)
+        except (OSError, ValueError):
+            pass  # SSH closed during the lookup.
+
+    def _write_line(self, line: str) -> None:
+        assert self._process is not None and self._process.stdin is not None
+        with self._write_lock:
+            self._process.stdin.write(line.encode("utf-8"))
+            self._process.stdin.flush()
 
     def _handle_response(self, msg: dict[str, Any]) -> None:
         request_id = msg["id"]
@@ -172,10 +220,8 @@ class PackTransport:
 
         line = pack_protocol.encode_request(request_id, method, params)
         try:
-            with self._write_lock:
-                self._process.stdin.write(line.encode("utf-8"))
-                self._process.stdin.flush()
-        except (BrokenPipeError, OSError) as e:
+            self._write_line(line)
+        except (OSError, ValueError) as e:
             with self._pending_lock:
                 self._pending_events.pop(request_id, None)
             raise PackTransportError(

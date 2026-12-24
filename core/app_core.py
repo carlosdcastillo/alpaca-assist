@@ -8,6 +8,7 @@ import logging
 import os
 import platform
 import threading
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -50,6 +51,10 @@ _AUTOSAVE_INTERVAL_MS = 30_000
 
 class AppCore:
     """UI-agnostic core functionality for the ChatApp."""
+
+    # Pack daemons delegate reads to the attached controller, including reads
+    # from any child Pack tabs they launch.
+    history_reader: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None
 
     def __init__(self, api: WebViewAPI | None = None) -> None:
         self.api = api  # WebViewAPI reference for UI updates
@@ -280,13 +285,33 @@ class AppCore:
         import internal_tools
 
         if tool_name in internal_tools.CONVERSATION_TOOL_NAMES:
-            arguments = {
-                **arguments,
-                "_db_path": self.db.db_path,
-                "_open_conversations": [
-                    tab.get_serializable_data() for tab in list(self.tabs.values())
-                ],
-            }
+            result = self.read_conversation_history(tool_name, arguments)
+            if tool_name == "dump_conversations":
+                return internal_tools.write_conversation_export(result, arguments)
+            return result
+        return internal_tools.call_tool(tool_name, arguments)
+
+    def read_conversation_history(
+        self,
+        tool_name: str,
+        arguments: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Read-only entry point for untrusted reverse requests from Pack."""
+        import internal_tools
+
+        if tool_name not in internal_tools.CONVERSATION_TOOL_NAMES:
+            raise ValueError("Not a conversation tool")
+        if self.history_reader is not None:
+            return self.history_reader(tool_name, arguments)
+        arguments = {
+            **arguments,
+            "_db_path": self.db.db_path,
+            "_open_conversations": [
+                tab.get_serializable_data() for tab in list(self.tabs.values())
+            ],
+        }
+        if tool_name == "dump_conversations":
+            return internal_tools.conversation_export(arguments)
         return internal_tools.call_tool(tool_name, arguments)
 
     def call_mcp_tool(

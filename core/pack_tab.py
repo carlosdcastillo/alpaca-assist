@@ -142,6 +142,7 @@ class PackTab:
 
     def _build_transport(self) -> PackTransport:
         transport = PackTransport(self.host, self.session_id)
+        transport.history_reader = self._app_core.read_conversation_history
         transport.on_notification("on_streaming_start", self._on_streaming_start)
         transport.on_notification("on_streaming_end", self._on_streaming_end)
         transport.on_notification("on_turn_timing", self._on_turn_timing)

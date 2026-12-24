@@ -100,6 +100,18 @@ External tool servers are configured in `mcp_servers.json` (see
 `mcp_servers.json.example`). Server-provided tools appear in chat as collapsible
 fold widgets.
 
+### Pack conversation history
+
+Every connected Pack tab can search and read the main host's saved and open
+conversations, including tool details, over its existing SSH connection. Use
+only trusted Pack hosts: they can request the entire history. An explicit
+`dump_conversations` export writes JSON on the requesting Pack host. The
+desktop never accepts a remote output path or shares its SQLite file.
+
+Update both the desktop and remote code and restart existing Pack daemons
+after their turns finish. If SSH disconnects, history requests report that
+the host is unavailable until the tab reconnects.
+
 ### Pack projects
 
 Remote Pack tabs can optionally bind each new conversation to a project. Local

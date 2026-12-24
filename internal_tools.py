@@ -1120,7 +1120,11 @@ def get_tool_details(arguments: dict[str, Any]) -> dict[str, Any]:
 
 
 def dump_conversations(arguments: dict[str, Any]) -> dict[str, Any]:
-    output_path = str(arguments.get("output_path", "conversations_export.json"))
+    return write_conversation_export(conversation_export(arguments), arguments)
+
+
+def conversation_export(arguments: dict[str, Any]) -> dict[str, Any]:
+    """Build the export on the history owner without touching a caller's path."""
     include_content = bool(arguments.get("include_content", True))
     include_tool_names = bool(arguments.get("include_tool_names", False))
 
@@ -1164,6 +1168,17 @@ def dump_conversations(arguments: dict[str, Any]) -> dict[str, Any]:
                 pass
         export.append(entry)
 
+    return {"export": export}
+
+
+def write_conversation_export(
+    result: dict[str, Any],
+    arguments: dict[str, Any],
+) -> dict[str, Any]:
+    if "export" not in result:
+        return result
+    export = result["export"]
+    output_path = str(arguments.get("output_path", "conversations_export.json"))
     try:
         json_str = json.dumps(export, indent=2, ensure_ascii=False)
         with open(output_path, "w", encoding="utf-8") as f:

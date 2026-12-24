@@ -25,6 +25,7 @@ exactly the same restore path webview_app.py already uses for local tabs.
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import logging
 import os
@@ -32,6 +33,7 @@ import socket
 import sys
 import threading
 from collections.abc import Callable
+from concurrent.futures import Future
 from pathlib import Path
 from typing import Any
 from typing import cast
@@ -51,6 +53,7 @@ from video_tool_result import read_video_chunk
 logger = logging.getLogger("pack_daemon")
 
 SOCKET_BACKLOG = 4
+HISTORY_TIMEOUT = 60.0
 
 
 class PackDaemonAdapter:
@@ -80,6 +83,20 @@ class PackDaemonAdapter:
     def set_connection(self, conn: PackConnection | None) -> None:
         with self._lock:
             self._conn = conn
+
+    def read_history(self, method: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        import internal_tools
+
+        with self._lock:
+            conn = self._conn
+        if conn is None:
+            return internal_tools._err("Host history unavailable: Pack disconnected")
+        try:
+            return conn.request_history(method, arguments)
+        except TimeoutError:
+            return internal_tools._err("Host history request timed out")
+        except ConnectionError as exc:
+            return internal_tools._err(f"Host history unavailable: {exc}")
 
     def set_tab(self, tab: Any) -> None:
         """Give the adapter a reference to the real ChatTab so
@@ -250,6 +267,25 @@ class PackConnection:
         self._sock = sock
         self._dispatch = dispatch
         self._write_lock = threading.Lock()
+        self._history_lock = threading.Lock()
+        self._history_ids = itertools.count(1)
+        self._pending: dict[int, Future[dict[str, Any]]] = {}
+        self._closed = False
+
+    def request_history(self, method: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        # IDs are independent in each direction and scoped to this attachment.
+        future: Future[dict[str, Any]] = Future()
+        with self._history_lock:
+            if self._closed:
+                raise ConnectionError("Pack disconnected")
+            request_id = next(self._history_ids)
+            self._pending[request_id] = future
+        try:
+            self._send(pack_protocol.encode_request(request_id, method, arguments))
+            return future.result(timeout=HISTORY_TIMEOUT)
+        finally:
+            with self._history_lock:
+                self._pending.pop(request_id, None)
 
     def send_notification(self, method: str, params: dict[str, Any]) -> None:
         self._send(pack_protocol.encode_notification(method, params))
@@ -263,6 +299,16 @@ class PackConnection:
 
     def serve_forever(self) -> None:
         """Read requests until the connection closes, dispatching each one."""
+        try:
+            self._read_loop()
+        finally:
+            with self._history_lock:
+                self._closed = True
+                for future in self._pending.values():
+                    future.set_exception(ConnectionError("Pack disconnected"))
+                self._pending.clear()
+
+    def _read_loop(self) -> None:
         with self._sock.makefile("r", encoding="utf-8") as reader:
             for line in reader:
                 try:
@@ -272,6 +318,15 @@ class PackConnection:
                     continue
                 if pack_protocol.is_request(msg):
                     self._handle_request(msg)
+                elif pack_protocol.is_response(msg):
+                    with self._history_lock:
+                        future = self._pending.pop(msg["id"], None)
+                    if future is None:
+                        continue
+                    if "error" in msg:
+                        future.set_exception(ConnectionError(msg["error"]["message"]))
+                    else:
+                        future.set_result(msg["result"])
 
     def _handle_request(self, msg: dict[str, Any]) -> None:
         request_id = msg["id"]
@@ -684,6 +739,7 @@ def main() -> None:
 
     core = AppCore(api=None)
     adapter = PackDaemonAdapter()
+    core.history_reader = adapter.read_history
     # Deliberately duck-typed, not a WebViewAPI subclass — see
     # PackDaemonAdapter's own docstring above.
     core.api = cast(Any, adapter)

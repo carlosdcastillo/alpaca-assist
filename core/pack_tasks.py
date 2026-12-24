@@ -263,6 +263,8 @@ class PackTaskService:
 
 
 def call_control(control: dict[str, str], method: str, params: dict[str, Any]) -> Any:
+    from internal_tools import CONVERSATION_TOOL_NAMES
+
     request = Request(
         control["url"],
         data=json.dumps({"method": method, "params": params}).encode(),
@@ -271,7 +273,11 @@ def call_control(control: dict[str, str], method: str, params: dict[str, Any]) -
             "Content-Type": "application/json",
         },
     )
-    with urlopen(request, timeout=15) as response:
+    # A Pack history export can spend up to a minute on the SSH round trip.
+    with urlopen(
+        request,
+        timeout=75 if method in CONVERSATION_TOOL_NAMES else 15,
+    ) as response:
         reply = json.load(response)
     if "error" in reply:
         raise RuntimeError(reply["error"])
