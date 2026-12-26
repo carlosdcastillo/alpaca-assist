@@ -204,6 +204,18 @@
                         <!-- Chat Display -->
                         <div class="chat-container" id="chat-container"></div>
 
+                        <section id="tool-approval" aria-label="Tool permission" aria-live="polite" hidden>
+                            <div class="approval-header">
+                                <strong id="approval-title"></strong>
+                                <div class="input-actions">
+                                    <button type="button" id="approval-deny">Deny</button>
+                                    <button type="button" id="approval-allow">Approve once</button>
+                                </div>
+                            </div>
+                            <pre id="approval-arguments" tabindex="0"></pre>
+                            <div role="alert" id="approval-error"></div>
+                        </section>
+
                         <!-- Resizable Splitter -->
                         <div class="splitter" id="splitter"></div>
 
@@ -216,6 +228,7 @@
                             </div>
                             <div class="input-toolbar">
                                 <div class="input-actions">
+                                    <button type="button" id="auto-approve-btn" class="hidden" aria-pressed="true" aria-label="Auto-approve tool calls" title="Off asks you to approve or deny Claude Code and Codex permission requests. Changes apply to the next message in this tab.">Auto-approve: On</button>
                                     <button id="attach-btn" title="Attach images" aria-label="Attach images"><img class="toolbar-icon attach-light" src="icons/toolbar/attach.svg" alt="" width="20" height="20"><img class="toolbar-icon attach-dark" src="icons/toolbar/attach_dark.svg" alt="" width="20" height="20"></button>
                                     <button id="stop-btn" title="Stop streaming" aria-label="Stop streaming" disabled><img class="toolbar-icon" src="icons/toolbar/stop.svg" alt="" width="20" height="20"></button>
                                     <button id="send-btn" title="Send (Ctrl+Enter)" aria-label="Send"><img class="toolbar-icon" src="icons/toolbar/send.svg" alt="" width="20" height="20"></button>

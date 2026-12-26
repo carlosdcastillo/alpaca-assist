@@ -94,6 +94,17 @@ Anthropic or Fireworks (model names prefixed `accounts/fireworks/…` route to
 Fireworks); `bedrock_server.py` covers AWS Bedrock. Supply the relevant
 provider's API key in the environment.
 
+For `claude-code/…` and `codex/…`, turn **Auto-approve** off beside Send
+to review permission requests from the next message in that tab. The tab
+shows **Needs approval** until you choose **Approve once** or **Deny**.
+You can switch tabs while a request waits. The CLI can still run operations
+it classifies as safe without requesting permission. New tabs default to On.
+
+Update the Ollama proxy and the Pack daemon as well as the desktop app.
+Manual mode uses Claude Code's stream-json permission channel and Codex's
+app-server v2 protocol (tested with Claude Code 2.1.358 and Codex 0.147.0).
+Older servers reject interactive sends rather than falling back to auto-approval.
+
 ### MCP servers
 
 External tool servers are configured in `mcp_servers.json` (see

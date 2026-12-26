@@ -23,6 +23,8 @@ from anthropic_ollama_server import _extract_claude_cli_usage
 from anthropic_ollama_server import _extract_codex_cli_usage
 from anthropic_ollama_server import _run_cli_jsonl
 from core.chat_tab_streaming import StreamingHandler
+from core.cli_approvals import ClaudeApprovals
+from core.cli_approvals import resolve
 from image_tool_result import encode_image_result
 
 PROJECT_SYSTEM_BLOCKS = [
@@ -71,14 +73,74 @@ def test_cli_clients_receive_project_instructions_and_workspace(
     assert prompt == "User: Fix the bug."
     assert actual_workspace == workspace
     if executable == "claude":
+        assert "--dangerously-skip-permissions" in command
         system_text = command[command.index("--append-system-prompt") + 1]
     else:
+        assert "--approve-for-me" in command
         config_value = command[command.index("-c") + 1]
         key, encoded_system = config_value.split("=", 1)
         assert key == "developer_instructions"
         system_text = json.loads(encoded_system)
     assert "RUNBOOK: Always test." in system_text
     assert "SPINUP: Install dependencies." in system_text
+
+
+@pytest.mark.parametrize("approved", [True, False, None])
+def test_interactive_stdin_resumes_once_or_stops(tmp_path, approved) -> None:
+    marker = tmp_path / "decision.json"
+    child = """
+import json, sys
+from pathlib import Path
+assert json.loads(input())['message']['content'] == 'test'
+print(json.dumps({'type':'control_request','request_id':'cli-id', 'request':{
+    'subtype':'can_use_tool','tool_name':'Bash','input':{'command':'example'}
+}}), flush=True)
+Path('decision.json').write_text(input())
+print(json.dumps({'type':'result'}), flush=True)
+"""
+    stream = _run_cli_jsonl(
+        [sys.executable, "-c", child],
+        "test",
+        str(tmp_path),
+        interactive=ClaudeApprovals("test"),
+    )
+    try:
+        (request,) = next(stream)["requests"]
+        assert request["arguments"] == {"command": "example"}
+        assert not marker.exists()
+        if approved is not None:
+            assert resolve(request["id"], approved)
+            assert not resolve(request["id"], not approved)
+            assert next(stream)["requests"] == []
+            assert list(stream) == [{"type": "result"}]
+            reply = json.loads(marker.read_text())["response"]
+            assert reply["request_id"] == "cli-id"
+            assert reply["response"]["behavior"] == ("allow" if approved else "deny")
+            if approved:
+                assert reply["response"]["updatedInput"] == request["arguments"]
+    finally:
+        stream.close()
+    assert not resolve(request["id"], True)
+    assert marker.exists() == (approved is not None)
+
+
+@pytest.mark.parametrize("client", [ClaudeCodeCLIClient(), CodexCLIClient()])
+def test_manual_cli_uses_interactive_permission_protocol(client) -> None:
+    with patch("anthropic_ollama_server._run_cli_jsonl", return_value=[]) as run:
+        list(client.stream_complete(auto_approve=False))
+    command = run.call_args.args[0]
+    assert run.call_args.kwargs["interactive"] is not None
+    if command[0] == "claude":
+        assert "--dangerously-skip-permissions" not in command
+        assert command[command.index("--permission-prompt-tool") + 1] == "stdio"
+        assert "--strict-mcp-config" in command
+        assert "--mcp-config" in command
+    else:
+        assert "--approve-for-me" not in command
+        assert command[1] == "app-server"
+        assert (
+            'mcp_servers.alpaca-media.default_tools_approval_mode="prompt"' in command
+        )
 
 
 @pytest.mark.parametrize(

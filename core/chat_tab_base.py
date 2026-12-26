@@ -63,6 +63,8 @@ class ChatTabBase:
         self.is_streaming: bool = False
         self._current_answer_index = -1
         self.stop_streaming_flag: threading.Event = threading.Event()
+        # Live only: restored history must never offer an executable decision.
+        self.tool_approvals: list[dict[str, Any]] = []
         self.content_update_queue: queue.Queue[Any] = queue.Queue()
 
         # Initialize tool detector (used by StreamProcessor)
@@ -135,6 +137,11 @@ class ChatTabBase:
             status,
             self.turn_error or "",
         )
+
+    def set_tool_approvals(self, pending: list[dict[str, Any]]) -> None:
+        self.tool_approvals = pending
+        if self._app_core.api is not None:
+            self._app_core.api.on_tool_approvals(self.tab_id, pending)
 
     def cleanup_resources(self) -> None:
         """Clean up resources when tab is closed."""

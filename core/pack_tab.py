@@ -147,6 +147,7 @@ class PackTab:
         transport.on_notification("on_streaming_end", self._on_streaming_end)
         transport.on_notification("on_turn_timing", self._on_turn_timing)
         transport.on_notification("on_agent_activity", self._on_agent_activity)
+        transport.on_notification("on_tool_approvals", self._on_tool_approvals)
         transport.on_notification("on_content_update", self._on_content_update)
         transport.on_notification("on_error", self._on_error)
         transport.on_notification("update_tab_title", self._on_update_tab_title)
@@ -333,6 +334,8 @@ class PackTab:
         self._load_state(result.get("state", {}))
         self.title = result.get("title", self.title)
         self.is_streaming = result.get("is_streaming", False)
+        if "tool_approvals" in result:
+            self._on_tool_approvals({"pending": result["tool_approvals"]})
         self._apply_token_stats(result)
 
     def _apply_token_stats(self, payload: dict[str, Any]) -> None:
@@ -492,6 +495,11 @@ class PackTab:
                 params["timing"],
             )
 
+    def _on_tool_approvals(self, params: dict[str, Any]) -> None:
+        api = self._app_core.api
+        if api is not None:
+            api.on_tool_approvals(self.tab_id, params["pending"])
+
     def _on_agent_activity(self, params: dict[str, Any]) -> None:
         api = self._app_core.api
         if api is not None:
@@ -569,11 +577,18 @@ class PackTab:
     # Duck-typed ChatTab surface
     # -------------------------------------------------------------------
 
-    def handle_user_message(self, message: str, images: list[str]) -> None:
+    def handle_user_message(
+        self,
+        message: str,
+        images: list[str],
+        *,
+        auto_approve: bool = True,
+    ) -> None:
         try:
             self._ensure_connected(timeout=ATTACH_TIMEOUT)
+            # Older daemons must reject manual sends, not ignore a new field.
             result = self._transport.send_request(
-                "send_message",
+                "send_message" if auto_approve else "send_message_interactive",
                 {"message": message, "images": images},
                 timeout=SEND_MESSAGE_TIMEOUT,
             )
@@ -594,6 +609,15 @@ class PackTab:
             # failure, so a failed send looked identical to a successful
             # one in the UI.
             raise
+
+    def resolve_tool_approval(self, request_id: str, approved: bool) -> bool:
+        self._ensure_connected(timeout=ATTACH_TIMEOUT)
+        result = self._transport.send_request(
+            "resolve_tool_approval",
+            {"id": request_id, "approved": approved},
+            timeout=MUTATE_TIMEOUT,
+        )
+        return result["success"] is True
 
     def stop_streaming(self) -> None:
         try:

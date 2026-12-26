@@ -76,7 +76,7 @@ describe("AlpacaApp conversation display loading", () => {
       getTab: jest.fn(() => ({ title: "New Task" })),
       isTabStreaming: jest.fn(() => false),
     };
-    app.inputArea = { setStreaming: jest.fn() };
+    app.inputArea = { setStreaming: jest.fn(), setApprovalTab: jest.fn() };
   });
 
   afterEach(() => jest.useRealTimers());
@@ -240,6 +240,66 @@ describe("whole-turn Stop control", () => {
     ]) {
       app[name] = () => {};
     }
+  });
+
+  it("routes decisions to the displayed tab and ignores stale replies", async () => {
+    document.body.insertAdjacentHTML(
+      "beforeend",
+      `
+      <section id="tool-approval" hidden>
+        <strong id="approval-title"></strong><pre id="approval-arguments"></pre>
+        <button id="approval-deny"></button><button id="approval-allow"></button>
+        <div id="approval-error"></div>
+      </section>`,
+    );
+    const panel = document.getElementById("tool-approval");
+    const allow = document.getElementById("approval-allow");
+    const deny = document.getElementById("approval-deny");
+    const first = {
+      id: "a",
+      agent: "Claude Code",
+      tool: "Bash",
+      arguments: { command: "echo <b>" },
+    };
+    const next = { ...first, id: "b", tool: "Write" };
+    app.api.call = jest.fn().mockResolvedValue({ success: true });
+    let finish;
+    app.api.call.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    app.onToolApprovals("child", [next]);
+    expect(panel.hidden).toBe(true);
+    app.onToolApprovals("parent", [first, next]);
+    expect(panel.textContent).toContain("echo <b>");
+    expect(panel.querySelector("b")).toBeNull();
+    allow.click();
+    deny.click();
+    expect(app.api.call).toHaveBeenCalledTimes(1);
+    expect(app.api.call).toHaveBeenCalledWith(
+      "resolve_tool_approval",
+      "parent",
+      "a",
+      true,
+    );
+    app.onToolApprovals("parent", [next]);
+    await app._onTabSwitched("child");
+    finish({ success: false, error: "late error" });
+    await Promise.resolve();
+    expect(panel.textContent).not.toContain("late error");
+    deny.click();
+    expect(app.api.call).toHaveBeenLastCalledWith(
+      "resolve_tool_approval",
+      "child",
+      "b",
+      false,
+    );
+    app.onToolApprovals("child", []);
+    expect(panel.hidden).toBe(true);
+    await app._onTabSwitched("parent");
+    expect(panel.textContent).toContain("Allow Write?");
+    expect(allow.disabled).toBe(false);
   });
 
   describe("quick Stop", () => {

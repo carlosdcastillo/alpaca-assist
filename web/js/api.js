@@ -103,8 +103,8 @@ class PythonAPI {
   // Messaging
   // =======================================================================
 
-  async send_message(tabId, message, images = []) {
-    return this.call("send_message", tabId, message, images);
+  async send_message(tabId, message, images = [], autoApprove = true) {
+    return this.call("send_message", tabId, message, images, autoApprove);
   }
 
   async attach_image() {

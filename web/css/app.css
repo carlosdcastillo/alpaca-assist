@@ -689,6 +689,11 @@ button {
     line-height: 1.35;
 }
 
+.tab.awaiting-approval .tab-activity {
+    color: var(--text-primary);
+    font-weight: 600;
+}
+
 .tab-activity::before {
     content: '●';
     margin-right: 4px;
@@ -1543,6 +1548,54 @@ a[href^="alpaca://conv/"] {
     background: var(--bg-primary);
     border-color: var(--border-light);
     color: var(--text-primary);
+}
+
+#tool-approval {
+    margin: 8px 16px;
+    padding: 12px 14px;
+    border: 1px solid var(--accent-primary);
+    border-radius: 8px;
+    background: var(--bg-secondary);
+    overflow: auto;
+    max-height: 35vh;
+    font-size: 14px;
+}
+
+.approval-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    overflow-wrap: anywhere;
+}
+
+#approval-allow {
+    background: #0969bc;
+    color: white;
+}
+
+#approval-allow:hover:not(:disabled) {
+    background: #075599;
+}
+
+#approval-arguments {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    margin: 8px 0 0;
+    padding: 10px;
+    font: 13px/1.5 monospace;
+    background: var(--bg-primary);
+    border-radius: 4px;
+    user-select: text;
+}
+
+#auto-approve-btn.hidden {
+    display: none;
+}
+
+#auto-approve-btn[aria-pressed="true"] {
+    border-color: var(--accent-primary);
 }
 
 .toolbar-btn:focus-visible,

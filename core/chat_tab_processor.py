@@ -110,6 +110,8 @@ class StreamProcessor:
         response: requests.Response,
         answer_index: int,
         stop_flag: Any,  # threading.Event
+        *,
+        allow_tool_dispatch: bool = True,
     ) -> None:
         """Process streaming response line by line.
 
@@ -136,7 +138,12 @@ class StreamProcessor:
         if self._tool_handler:
             self._tool_handler.mark_stream_active()
         try:
-            self._process_stream_inner(response, answer_index, stop_flag)
+            self._process_stream_inner(
+                response,
+                answer_index,
+                stop_flag,
+                allow_tool_dispatch,
+            )
         finally:
             if self._tool_handler:
                 self._tool_handler.mark_stream_finished(answer_index)
@@ -146,6 +153,7 @@ class StreamProcessor:
         response: requests.Response,
         answer_index: int,
         stop_flag: Any,  # threading.Event
+        allow_tool_dispatch: bool,
     ) -> None:
         """Original process_stream body — see process_stream for the guard."""
         chunk_count = 0
@@ -219,6 +227,10 @@ class StreamProcessor:
                     data = json.loads(line.strip())
                     message = data.get("message", {})
 
+                    if not allow_tool_dispatch and "cli_approvals" in data:
+                        self._chat.set_tool_approvals(data["cli_approvals"])
+                        continue
+
                     cli_activity = data.get("cli_activity")
                     if isinstance(cli_activity, dict):
                         api = self._chat._app_core.api
@@ -276,7 +288,7 @@ class StreamProcessor:
                             pending_cli_media_folds.append((tool_json, result, tool_id))
 
                     # Handle Ollama native tool_calls field
-                    if message.get("tool_calls"):
+                    if allow_tool_dispatch and message.get("tool_calls"):
                         for tc in message["tool_calls"]:
                             fn = tc.get("function", {})
                             tool_name = fn.get("name", "")
@@ -310,12 +322,13 @@ class StreamProcessor:
                                 f"preview={content_chunk[:50]}",
                             )
 
-                            # Check for tool calls and strip from content
-                            content_chunk = self._handle_content_chunk(
-                                content_chunk,
-                                answer_index,
-                                pending_call_folds,
-                            )
+                            # Text must not bypass a restricted CLI via Alpaca tools.
+                            if allow_tool_dispatch:
+                                content_chunk = self._handle_content_chunk(
+                                    content_chunk,
+                                    answer_index,
+                                    pending_call_folds,
+                                )
 
                             # Persist content if there's any left after stripping
                             if content_chunk:

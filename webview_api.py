@@ -390,6 +390,7 @@ class WebViewAPI:
         tab_id: str,
         message: str,
         images: list[str] | None = None,
+        auto_approve: bool = True,
     ) -> dict[str, Any]:
         """Handle user message submission from web UI."""
         try:
@@ -398,7 +399,7 @@ class WebViewAPI:
                 return {"success": False, "error": "Tab not found"}
 
             # Handle the message (this starts streaming and calls on_new_qa_turn internally)
-            tab.handle_user_message(message, images or [])
+            tab.handle_user_message(message, images or [], auto_approve=auto_approve)
 
             answer_index: int = getattr(tab, "_current_answer_index", 0)
             return {
@@ -408,6 +409,26 @@ class WebViewAPI:
         except Exception as e:
             logger.error(f"Error sending message: {e}")
             return {"success": False, "error": str(e)}
+
+    def on_tool_approvals(self, tab_id: str, pending: list[dict[str, Any]]) -> None:
+        self._safe_evaluate_js(
+            f"app.onToolApprovals({json.dumps(tab_id)}, {json.dumps(pending)});",
+        )
+
+    def resolve_tool_approval(
+        self,
+        tab_id: str,
+        request_id: str,
+        approved: bool,
+    ) -> dict[str, Any]:
+        tab = self._app.core.tabs.get(tab_id)
+        if tab and type(approved) is bool and isinstance(request_id, str):
+            try:
+                if tab.resolve_tool_approval(request_id, approved):
+                    return {"success": True}
+            except Exception as exc:
+                return {"success": False, "error": str(exc)}
+        return {"success": False, "error": "This request is no longer pending."}
 
     def stop_streaming(self, tab_id: str) -> dict[str, Any]:
         """Stop streaming for a tab."""

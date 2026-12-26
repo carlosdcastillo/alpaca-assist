@@ -95,7 +95,13 @@ class ChatTab(ChatTabBase):
         """
         self._streaming_handler.continue_streaming(answer_index)
 
-    def handle_user_message(self, message: str, images: list[str]) -> None:
+    def handle_user_message(
+        self,
+        message: str,
+        images: list[str],
+        *,
+        auto_approve: bool = True,
+    ) -> None:
         """Handle a user message submission.
 
         This is the entry point for user messages from the web UI.
@@ -136,7 +142,15 @@ class ChatTab(ChatTabBase):
                 self.chat_state.question_images[answer_index] = list(images)
 
         # Delegate to streaming handler
-        self._streaming_handler.start(message, images, answer_index)
+        self._streaming_handler.start(
+            message,
+            images,
+            answer_index,
+            auto_approve=auto_approve,
+        )
+
+    def resolve_tool_approval(self, request_id: str, approved: bool) -> bool:
+        return self._streaming_handler.resolve_tool_approval(request_id, approved)
 
     def stop_streaming(self) -> None:
         """Stop the current streaming operation."""

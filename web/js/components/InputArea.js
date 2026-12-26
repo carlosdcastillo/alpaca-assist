@@ -9,6 +9,7 @@ class InputArea {
     this.sendBtn = document.getElementById("send-btn");
     this.stopBtn = document.getElementById("stop-btn");
     this.attachBtn = document.getElementById("attach-btn");
+    this.approvalBtn = document.getElementById("auto-approve-btn");
     this.modelSelect = document.getElementById("toolbar-model");
     this.statusEl = document.getElementById("input-status");
 
@@ -74,8 +75,14 @@ class InputArea {
       });
     }
 
+    this.approvalBtn?.addEventListener("click", () => {
+      this.activeTab.autoApprove = this.activeTab.autoApprove === false;
+      this._refreshApproval();
+    });
+
     // Model selection change
     this.modelSelect.addEventListener("change", async () => {
+      this._refreshApproval();
       const model = this.modelSelect.value;
       if (model) {
         await this.api.set_model(model);
@@ -262,6 +269,20 @@ class InputArea {
     }
   }
 
+  setApprovalTab(tab) {
+    this.activeTab = tab;
+    this._refreshApproval();
+  }
+
+  _refreshApproval() {
+    if (!this.approvalBtn) return;
+    const cli = /^(claude-code|codex)\//.test(this.modelSelect.value);
+    this.approvalBtn.classList.toggle("hidden", !this.activeTab || !cli);
+    const enabled = this.activeTab?.autoApprove !== false;
+    this.approvalBtn.setAttribute("aria-pressed", String(enabled));
+    this.approvalBtn.textContent = `Auto-approve: ${enabled ? "On" : "Off"}`;
+  }
+
   /**
    * Populate model select dropdown
    */
@@ -275,6 +296,7 @@ class InputArea {
       option.textContent = "No models available";
       option.value = "";
       this.modelSelect.appendChild(option);
+      this._refreshApproval();
       return;
     }
 
@@ -289,6 +311,7 @@ class InputArea {
     if (currentValue && models.includes(currentValue)) {
       this.modelSelect.value = currentValue;
     }
+    this._refreshApproval();
   }
 
   /**
@@ -297,6 +320,7 @@ class InputArea {
   setSelectedModel(model) {
     if (model && this.modelSelect.querySelector(`option[value="${model}"]`)) {
       this.modelSelect.value = model;
+      this._refreshApproval();
     }
   }
 

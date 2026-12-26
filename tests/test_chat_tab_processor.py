@@ -67,6 +67,27 @@ def _lines(*payloads: dict[str, Any]) -> list[str]:
 
 
 class TestProcessStreamHappyPath:
+    def test_restricted_cli_cannot_dispatch_tools_through_chat(self) -> None:
+        chat = Mock(tab_id="tab-1")
+        tools = Mock()
+        processor = StreamProcessor(chat, tools)
+        call = {"name": "write", "arguments": {"path": "example"}}
+        text = json.dumps({"tool_call": call})
+        lines = _lines(
+            {
+                "message": {"content": text, "tool_calls": [{"function": call}]},
+                "done": True,
+            },
+        )
+        processor.process_stream(
+            _make_response(200, lines),
+            0,
+            _stop_flag(),
+            allow_tool_dispatch=False,
+        )
+        tools.handle_tool_call.assert_not_called()
+        chat.chat_state.append_to_answer.assert_called_once_with(0, text)
+
     def test_normal_stream_emits_streaming_end(self) -> None:
         processor, _, mock_api = _make_processor()
         lines = _lines(

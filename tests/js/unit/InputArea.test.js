@@ -71,6 +71,7 @@ describe("InputArea", () => {
       <button id="send-btn"></button>
       <button id="stop-btn"></button>
       <button id="attach-btn"></button>
+      <button id="auto-approve-btn"></button>
       <select id="toolbar-model"></select>
     `;
 
@@ -84,6 +85,26 @@ describe("InputArea", () => {
 
   afterEach(() => {
     document.body.innerHTML = "";
+  });
+
+  it("keeps CLI approvals separate across local and Pack tabs", () => {
+    const local = {};
+    const pack = { isPack: true };
+    const button = document.getElementById("auto-approve-btn");
+    inputArea._populateModels(["codex/test", "claude-code/sonnet", "other"]);
+    inputArea.setApprovalTab(local);
+    button.click();
+    expect(local.autoApprove).toBe(false);
+    inputArea.setApprovalTab(pack);
+    expect(button.getAttribute("aria-pressed")).toBe("true");
+    inputArea.setSelectedModel("other");
+    expect(button.classList.contains("hidden")).toBe(true);
+    inputArea.setSelectedModel("claude-code/sonnet");
+    expect(button.classList.contains("hidden")).toBe(false);
+    inputArea.setApprovalTab(local);
+    expect(button.textContent).toBe("Auto-approve: Off");
+    button.click();
+    expect(local.autoApprove).toBe(true);
   });
 
   describe("initialization", () => {

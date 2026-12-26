@@ -95,9 +95,17 @@ class StreamingHandler:
         self._processor = processor or StreamProcessor(chat_tab, tool_handler)
         self._current_thread: threading.Thread | None = None
         self._current_response: requests.Response | None = None
+        self._auto_approve = True
         # Note: Uses chat_tab.stop_streaming_flag — do NOT create self._stop_flag
 
-    def start(self, message: str, images: list[str], answer_index: int) -> None:
+    def start(
+        self,
+        message: str,
+        images: list[str],
+        answer_index: int,
+        *,
+        auto_approve: bool = True,
+    ) -> None:
         """Start a new streaming request.
 
         Args:
@@ -105,6 +113,7 @@ class StreamingHandler:
             images: List of image data (if any).
             answer_index: Index from chat_state.add_question() for this turn.
         """
+        self._auto_approve = auto_approve
         # Set streaming flags
         self._chat._streaming = True
         self._chat.is_streaming = True
@@ -204,6 +213,50 @@ class StreamingHandler:
         if api is not None:
             api.on_streaming_end(self._chat.tab_id, self._chat._current_answer_index)
 
+    def resolve_tool_approval(self, request_id: str, approved: bool) -> bool:
+        response = self._current_response
+        if (
+            response is None
+            or self._chat.stop_streaming_flag.is_set()
+            or not any(r["id"] == request_id for r in self._chat.tool_approvals)
+        ):
+            return False
+        # Target the live stream's server even if preferences changed meanwhile.
+        reply = requests.post(
+            response.url.removesuffix("/interactive") + "/decision",
+            json={"id": request_id, "approved": approved},
+            timeout=5,
+            allow_redirects=False,
+        )
+        return bool(reply.status_code == 204)
+
+    def _request_stream(self, payload: dict[str, Any], answer_index: int) -> None:
+        api_url = utils.normalize_api_url(
+            self._chat.preferences.get("api_url", "http://localhost:11434"),
+        )
+        manual = not self._auto_approve and payload["model"].startswith(
+            ("claude-code/", "codex/"),
+        )
+        # A distinct path makes older proxies reject rather than auto-approve.
+        path = "/api/chat/interactive" if manual else "/api/chat"
+        response = requests.post(
+            api_url + path,
+            json=payload,
+            stream=True,
+            timeout=self.STREAM_TIMEOUT,
+        )
+        self._current_response = response
+        try:
+            self._processor.process_stream(
+                response,
+                answer_index,
+                self._chat.stop_streaming_flag,
+                allow_tool_dispatch=not manual,
+            )
+        finally:
+            if manual and self._chat.tool_approvals:
+                self._chat.set_tool_approvals([])
+
     def continue_streaming(self, answer_index: int) -> None:
         """Continue after tool execution (callback for ToolHandler).
 
@@ -264,32 +317,7 @@ class StreamingHandler:
                 )
             if getattr(self._chat, "require_exact_model", False):
                 ollama_payload["require_exact_model"] = True
-            # Make the continuation request
-            api_url = self._chat.preferences.get(
-                "api_url",
-                "http://localhost:11434",
-            )
-            api_url = utils.normalize_api_url(api_url)
-            full_url = f"{api_url}/api/chat"
-
-            logger.info(f"[CONTINUATION] POST to: {full_url}")
-
-            response = requests.post(
-                full_url,
-                json=ollama_payload,
-                stream=True,
-                timeout=self.STREAM_TIMEOUT,
-            )
-            self._current_response = response
-            logger.info(f"[CONTINUATION] Response status: {response.status_code}")
-
-            # Process the continuation stream
-            logger.info("[CONTINUATION] Processing stream...")
-            self._processor.process_stream(
-                response,
-                answer_index,
-                self._chat.stop_streaming_flag,
-            )
+            self._request_stream(ollama_payload, answer_index)
             logger.info("[CONTINUATION] Stream processing complete")
 
             # Reset streaming flags after completion
@@ -380,30 +408,7 @@ class StreamingHandler:
                 ollama_payload["pack_control"] = data_payload["pack_control"]
             if getattr(self._chat, "require_exact_model", False):
                 ollama_payload["require_exact_model"] = True
-            # Make the streaming request
-            api_url = self._chat.preferences.get(
-                "api_url",
-                "http://localhost:11434",
-            )
-            api_url = utils.normalize_api_url(api_url)
-            full_url = f"{api_url}/api/chat"
-
-            logger.debug(f"[FETCH] Making request to: {full_url}")
-
-            response = requests.post(
-                full_url,
-                json=ollama_payload,
-                stream=True,
-                timeout=self.STREAM_TIMEOUT,
-            )
-            self._current_response = response
-
-            # Process the streaming response
-            self._processor.process_stream(
-                response,
-                answer_index,
-                self._chat.stop_streaming_flag,
-            )
+            self._request_stream(ollama_payload, answer_index)
 
             # Reset streaming flags before calling completion callback
             # (matches continue_streaming pattern as documented in on_streaming_complete docstring)

@@ -58,6 +58,7 @@ def controller(tmp_path, monkeypatch):
                 title="Reports",
                 chat_state=ChatState([], []),
                 is_streaming=False,
+                tool_approvals=[],
                 preferences={"model": "wrong-model"},
                 _current_answer_index=-1,
                 current_turn_timing=None,

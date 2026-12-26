@@ -35,8 +35,10 @@ import yaml
 
 import image_tool_result
 import video_tool_result
+from core import cli_approvals
 from core.artifact_store import LOCAL_ARTIFACT_ROOT_ENV
 from core.artifact_store import local_artifact_root
+from core.codex_approvals import CodexApprovals
 from core.config import MCP_SERVERS_FILE
 
 # This file prints emoji/non-ASCII text throughout (status markers like
@@ -982,6 +984,14 @@ class OllamaRequestHandler(BaseHTTPRequestHandler):
         try:
             if stream:
                 for event in _events_tolerating_mid_stream_failure():
+                    if event.get("type") == "cli_approvals":
+                        # Live request IDs authorize exactly one reply. Never log them.
+                        self.wfile.write(
+                            json.dumps({"cli_approvals": event["requests"]}).encode()
+                            + b"\n",
+                        )
+                        self.wfile.flush()
+                        continue
                     _console_logger.debug("Provider stream event: %s", event)
                     val: dict[str, Any] = event
 
@@ -1133,6 +1143,12 @@ class OllamaRequestHandler(BaseHTTPRequestHandler):
                         if _total > 0:
                             input_tokens = _total
                             cached_tokens = _cw + _cr
+        except (BrokenPipeError, ConnectionResetError):
+            # Stop closed the socket. Close the generator now to release the
+            # pending permissions and process tree, without writing a final frame.
+            if hasattr(stream, "close"):
+                stream.close()
+            return
         except Exception as e:
             stream_error = e
             print(f"⚠️ Error handling stream event after {count} chunks: {e}")
@@ -1179,6 +1195,19 @@ class OllamaRequestHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         """Handle POST requests."""
+        if self.path == "/api/chat/decision":
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 1024:
+                    raise ValueError
+                data = json.loads(self.rfile.read(size))
+                accepted = cli_approvals.resolve(data["id"], data["approved"])
+            except (ValueError, KeyError, TypeError):
+                self.send_error(400, "Invalid approval reply")
+                return
+            self.send_response(204 if accepted else 409)
+            self.end_headers()
+            return
         if self.path == "/api/show":
             # Handle model info requests
             self.send_response(200)
@@ -1196,7 +1225,7 @@ class OllamaRequestHandler(BaseHTTPRequestHandler):
             self.wfile.write(v.encode())
             self.wfile.write(b"\n")
             self.wfile.flush()
-        elif self.path == "/api/chat":
+        elif self.path in ("/api/chat", "/api/chat/interactive"):
             content_length = int(self.headers["Content-Length"])
             post_data = self.rfile.read(content_length)
             try:
@@ -1272,9 +1301,12 @@ class OllamaRequestHandler(BaseHTTPRequestHandler):
                     working_directory,
                     surface_socket,
                     pack_control,
+                    auto_approve=self.path == "/api/chat",
                 )
             except json.JSONDecodeError:
                 self.send_error(400, "Invalid JSON")
+            except (BrokenPipeError, ConnectionResetError):
+                return
             except Exception as e:
                 self.send_error(500, f"Internal Server Error: {str(e)}")
         else:
@@ -1291,6 +1323,7 @@ class OllamaRequestHandler(BaseHTTPRequestHandler):
         working_directory: str | None = None,
         surface_socket: str | None = None,
         pack_control: str | None = None,
+        auto_approve: bool = True,
     ):
         """Handle requests with optional tools."""
         anthropic_tools = None
@@ -1323,6 +1356,7 @@ class OllamaRequestHandler(BaseHTTPRequestHandler):
             working_directory=working_directory,
             surface_socket=surface_socket,
             pack_control=pack_control,
+            auto_approve=auto_approve,
         )
         self._process_stream(stream, tool_call_token)
 
@@ -1404,6 +1438,7 @@ class ClaudeClient:
         working_directory: str | None = None,
         surface_socket: str | None = None,
         pack_control: str | None = None,
+        auto_approve: bool = True,
     ) -> Generator[dict[str, Any], None, None]:
         """
         Send a streaming completion request to Claude 3.7 Sonnet
@@ -1549,6 +1584,7 @@ class FireworksClient:
         working_directory: str | None = None,
         surface_socket: str | None = None,
         pack_control: str | None = None,
+        auto_approve: bool = True,
     ) -> Generator[dict[str, Any], None, None]:
         url = f"{self.base_url}/messages"
 
@@ -1836,6 +1872,8 @@ def _codex_mcp_overrides(
     working_directory: str | None,
     surface_socket: str | None = None,
     pack_control: str | None = None,
+    *,
+    auto_approve: bool = True,
 ) -> list[str]:
     """Build `-c mcp_servers.<name>...` overrides for `codex exec`.
 
@@ -1864,6 +1902,8 @@ def _codex_mcp_overrides(
             )
             continue
         prefix = f"mcp_servers.{name}"
+        if not auto_approve:
+            overrides.extend(("-c", f'{prefix}.default_tools_approval_mode="prompt"'))
         overrides.extend(("-c", f"{prefix}.command={json.dumps(spec['command'])}"))
         overrides.extend(("-c", f"{prefix}.args={json.dumps(spec.get('args', []))}"))
         for env_name, value in spec.get("env", {}).items():
@@ -1969,6 +2009,7 @@ def _run_cli_jsonl(
     prompt: str,
     working_directory: str | None = None,
     media_event_path: str | None = None,
+    interactive: cli_approvals.ClaudeApprovals | CodexApprovals | None = None,
 ) -> Generator[dict[str, Any], None, None]:
     """Run a CLI subprocess, feed it `prompt` on stdin, yield parsed JSONL stdout lines.
 
@@ -2019,8 +2060,15 @@ def _run_cli_jsonl(
     stderr_thread = threading.Thread(target=_read_stderr, daemon=True)
     stderr_thread.start()
     completed = False
+    line_queue: cli_approvals.LineQueue = queue.Queue()
+    pending = cli_approvals.PendingApprovals(line_queue)
     try:
         assert proc.stdin is not None and proc.stdout is not None
+
+        def send(frame: dict) -> None:
+            assert proc.stdin is not None
+            proc.stdin.write(json.dumps(frame) + "\n")
+            proc.stdin.flush()
 
         def _write_stdin() -> None:
             # Runs on its own thread so a large prompt (a long transcript
@@ -2033,14 +2081,18 @@ def _run_cli_jsonl(
             # thread's sentinel + proc.wait() below already surface that.
             assert proc.stdin is not None
             try:
-                proc.stdin.write(prompt)
+                if interactive:
+                    send(interactive.start())
+                else:
+                    proc.stdin.write(prompt)
             except (BrokenPipeError, OSError):
                 pass
             finally:
-                try:
-                    proc.stdin.close()
-                except OSError:
-                    pass
+                if not interactive:
+                    try:
+                        proc.stdin.close()
+                    except OSError:
+                        pass
 
         threading.Thread(target=_write_stdin, daemon=True).start()
         event_offset = 0
@@ -2061,8 +2113,6 @@ def _run_cli_jsonl(
             except (OSError, json.JSONDecodeError):
                 return []
 
-        line_queue: queue.Queue[str | None] = queue.Queue()
-
         def _read_stdout() -> None:
             # mypy can't carry the `proc.stdout is not None` assert above
             # into this closure (proc.stdout is typed as Optional on the
@@ -2079,7 +2129,9 @@ def _run_cli_jsonl(
 
         while True:
             try:
-                raw_line = line_queue.get(timeout=_CLI_HEARTBEAT_INTERVAL_SECS)
+                raw_line = line_queue.get(
+                    timeout=1 if pending.requests else _CLI_HEARTBEAT_INTERVAL_SECS,
+                )
             except queue.Empty:
                 yield from read_media_events()
                 yield {"type": "cli_heartbeat"}
@@ -2089,16 +2141,39 @@ def _run_cli_jsonl(
                 break
 
             yield from read_media_events()
-            line = raw_line.strip()
-            if not line:
-                continue
-            try:
-                yield json.loads(line)
-            except json.JSONDecodeError:
-                print(f"[warn] Non-JSON line from {cmd[0]}: {line[:200]}")
+            before = len(pending.requests)
+            if isinstance(raw_line, tuple):
+                pending.answer(*raw_line)
+            else:
+                if not raw_line.strip():
+                    continue
+                try:
+                    line = json.loads(raw_line)
+                except json.JSONDecodeError:
+                    print(f"[warn] Non-JSON line from {cmd[0]}: {raw_line[:200]}")
+                    continue
+                if interactive:
+                    yield from interactive.receive(line, send, pending.ask)
+                    if interactive.finished:
+                        yield from read_media_events()
+                        return
+                else:
+                    yield line
+            if len(pending.requests) != before:
+                yield {
+                    "type": "cli_approvals",
+                    "requests": [
+                        {
+                            **request,
+                            "agent": "Claude Code" if cmd[0] == "claude" else "Codex",
+                        }
+                        for request in pending.requests.values()
+                    ],
+                }
         yield from read_media_events()
         completed = True
     finally:
+        pending.close()
         # Not completed means the consumer closed this generator: the user
         # pressed Stop or the client connection dropped. The CLI must die
         # with the turn; merely waiting on it (the old behaviour) left it
@@ -2121,6 +2196,8 @@ def _run_cli_jsonl(
         stderr_output = "".join(stderr_chunks)
         if returncode != 0 and completed:
             msg = f"[warn] {cmd[0]} exited {returncode}: {stderr_output[:2000]}"
+            if interactive:
+                raise RuntimeError(msg)
             try:
                 print(msg)
             except UnicodeEncodeError:
@@ -2461,9 +2538,8 @@ class ClaudeCodeCLIClient:
     artifact) are skipped there, since they already publish their own richer
     events on that same channel.
 
-    Runs with --dangerously-skip-permissions because headless mode has no
-    TTY to answer an interactive permission prompt on — it would just
-    hang. --setting-sources "" and --strict-mcp-config keep it isolated
+    Manual runs answer permission prompts over the stream-json control channel.
+    --setting-sources "" and --strict-mcp-config keep it isolated
     from whatever personal Claude Code config exists on this machine
     (skills, memory, other MCP servers), so the app's behavior doesn't
     depend on who's logged into `claude` on the host running this server.
@@ -2482,6 +2558,7 @@ class ClaudeCodeCLIClient:
         working_directory: str | None = None,
         surface_socket: str | None = None,
         pack_control: str | None = None,
+        auto_approve: bool = True,
     ) -> Generator[dict[str, Any], None, None]:
         alias = model.split("/", 1)[1] if "/" in model else model
 
@@ -2514,7 +2591,7 @@ class ClaudeCodeCLIClient:
             "--setting-sources",
             "",
             "--no-session-persistence",
-            "--dangerously-skip-permissions",
+            "--strict-mcp-config",
         ]
         mcp_config_path = _build_claude_mcp_config_file(
             media_event_path,
@@ -2522,7 +2599,16 @@ class ClaudeCodeCLIClient:
             surface_socket,
             pack_control,
         )
-        cmd += ["--strict-mcp-config", "--mcp-config", mcp_config_path]
+        cmd += ["--mcp-config", mcp_config_path]
+        if auto_approve:
+            cmd.append("--dangerously-skip-permissions")
+        else:
+            cmd += [
+                "--input-format",
+                "stream-json",
+                "--permission-prompt-tool",
+                "stdio",
+            ]
 
         if image_paths:
             prompt += (
@@ -2544,6 +2630,9 @@ class ClaudeCodeCLIClient:
                 prompt,
                 working_directory,
                 media_event_path=media_event_path,
+                interactive=(
+                    None if auto_approve else cli_approvals.ClaudeApprovals(prompt)
+                ),
             ):
                 line_type = line.get("type")
 
@@ -2551,7 +2640,7 @@ class ClaudeCodeCLIClient:
                     yield line
                     continue
 
-                if line_type == "cli_heartbeat":
+                if line_type in ("cli_heartbeat", "cli_approvals"):
                     yield line
                     continue
 
@@ -2745,6 +2834,7 @@ class CodexCLIClient:
         working_directory: str | None = None,
         surface_socket: str | None = None,
         pack_control: str | None = None,
+        auto_approve: bool = True,
     ) -> Generator[dict[str, Any], None, None]:
         alias = model.split("/", 1)[1] if "/" in model else model
         prompt, image_temp_dir, image_paths = _prepare_cli_images(messages)
@@ -2762,35 +2852,39 @@ class CodexCLIClient:
         elif isinstance(system, str):
             system_text = system
 
-        # No --ask-for-approval on `codex exec` in this CLI version (0.147.0)
-        # — verified against `codex exec --help`, which has no such flag at
-        # all. --approve-for-me auto-approves within its own workspace-write
-        # sandbox rather than hanging waiting for a prompt that can never be
-        # answered (no TTY in headless mode) — it's mutually exclusive with
-        # an explicit --sandbox flag (verified: the CLI rejects combining
-        # them). --dangerously-bypass-approvals-and-sandbox exists for a
-        # stronger no-sandbox-at-all mode if wanted later; not used here
-        # since codex's own docs call it "intended solely for externally
-        # sandboxed environments."
-        cmd = [
-            "codex",
-            "exec",
-            "--json",
-            "--approve-for-me",
-            "--skip-git-repo-check",
-            "-m",
-            alias,
-            "-c",
-            f"developer_instructions={json.dumps(system_text)}",
-        ]
-        for image_path in image_paths:
-            cmd.extend(("--image", image_path))
+        interactive = None
+        if auto_approve:
+            cmd = [
+                "codex",
+                "exec",
+                "--json",
+                "--approve-for-me",
+                "--skip-git-repo-check",
+                "-m",
+                alias,
+            ]
+            for image_path in image_paths:
+                cmd.extend(("--image", image_path))
+        else:
+            # exec cannot return a permission request. app-server can, including
+            # MCP elicitations, which are outside the shell sandbox.
+            cmd = [
+                "codex",
+                "app-server",
+                "--enable",
+                "tool_call_mcp_elicitation",
+                "-c",
+                "mcp_servers={}",
+            ]
+            interactive = CodexApprovals(alias, prompt, image_paths, working_directory)
+        cmd += ["-c", f"developer_instructions={json.dumps(system_text)}"]
         cmd.extend(
             _codex_mcp_overrides(
                 media_event_path,
                 working_directory,
                 surface_socket,
                 pack_control,
+                auto_approve=auto_approve,
             ),
         )
 
@@ -2804,8 +2898,9 @@ class CodexCLIClient:
                 prompt,
                 working_directory,
                 media_event_path=media_event_path,
+                interactive=interactive,
             ):
-                if line.get("type") == "cli_heartbeat":
+                if line.get("type") in ("cli_heartbeat", "cli_approvals"):
                     yield line
                     continue
 

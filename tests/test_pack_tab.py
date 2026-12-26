@@ -298,6 +298,12 @@ class TestHandleUserMessage:
             {"message": "hello", "images": []},
             timeout=mock.ANY,
         )
+        pack_tab.handle_user_message("read", [], auto_approve=False)
+        transport.send_request.assert_called_with(
+            "send_message_interactive",
+            {"message": "read", "images": []},
+            timeout=mock.ANY,
+        )
 
     def test_offline_send_triggers_error_push_and_sets_offline(
         self,

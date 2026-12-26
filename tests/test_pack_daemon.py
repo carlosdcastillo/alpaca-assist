@@ -414,8 +414,14 @@ class TestMakeDispatcher:
 
         result = dispatch("send_message", {"message": "hi", "images": []})
 
-        tab.handle_user_message.assert_called_once_with("hi", [])
+        tab.handle_user_message.assert_called_once_with("hi", [], auto_approve=True)
         assert result == {"answer_index": 3}
+        dispatch("send_message_interactive", {"message": "read"})
+        tab.handle_user_message.assert_called_with("read", [], auto_approve=False)
+        tab.tool_approvals = [{"id": "pending"}]
+        assert dispatch("attach", {})["tool_approvals"] == tab.tool_approvals
+        dispatch("resolve_tool_approval", {"id": "pending", "approved": False})
+        tab.resolve_tool_approval.assert_called_once_with("pending", False)
 
     def test_stop_streaming_dispatches(self) -> None:
         tab = self._tab()

@@ -145,6 +145,9 @@ class PackDaemonAdapter:
             {"tab_id": tab_id, "answer_index": answer_index, **self._token_stats()},
         )
 
+    def on_tool_approvals(self, tab_id: str, pending: list[dict[str, Any]]) -> None:
+        self._notify("on_tool_approvals", {"pending": pending})
+
     def on_agent_activity(
         self,
         tab_id: str,
@@ -359,6 +362,7 @@ def make_dispatcher(
                 "state": tab.get_serializable_data(),
                 "title": tab.title,
                 "is_streaming": tab.is_streaming,
+                "tool_approvals": tab.tool_approvals,
                 "resumed": resumed,
                 **adapter._token_stats(),
             }
@@ -375,8 +379,16 @@ def make_dispatcher(
             # an app restart, a brief network blip — not just a real loss.
             resumed = True
             return response
-        if method == "send_message":
-            tab.handle_user_message(params.get("message", ""), params.get("images", []))
+        if method == "resolve_tool_approval":
+            return {
+                "success": tab.resolve_tool_approval(params["id"], params["approved"]),
+            }
+        if method in ("send_message", "send_message_interactive"):
+            tab.handle_user_message(
+                params.get("message", ""),
+                params.get("images", []),
+                auto_approve=method == "send_message",
+            )
             return {"answer_index": getattr(tab, "_current_answer_index", 0)}
         if method == "start_task":
             if tab.is_streaming or tab.chat_state.questions:

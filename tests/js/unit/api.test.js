@@ -306,12 +306,13 @@ describe("PythonAPI", () => {
       const tabId = "tab-1-abc123";
       const images = ["data:image/png;base64,abc123"];
 
-      await api.send_message(tabId, "Hello", images);
+      await api.send_message(tabId, "Hello", images, false);
 
       expect(mockPythonAPI.send_message).toHaveBeenCalledWith(
         tabId,
         "Hello",
         images,
+        false,
       );
     });
 
@@ -323,6 +324,7 @@ describe("PythonAPI", () => {
         tabId,
         "Hello",
         [],
+        true,
       );
     });
 

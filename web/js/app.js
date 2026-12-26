@@ -98,6 +98,7 @@ class AlpacaApp {
 
     document.addEventListener("tabClosed", (e) => {
       if (this.currentTabId === e.detail.tabId) {
+        this._renderToolApproval(null);
         this.chatDisplay.clear();
       }
       // Drop this tab's surface panels. Only the local view goes: the
@@ -2118,6 +2119,9 @@ class AlpacaApp {
    */
   async _onTabSwitched(tabId) {
     this.currentTabId = tabId;
+    const selected = this.tabManager.getTab(tabId);
+    this.inputArea.setApprovalTab(selected);
+    this._renderToolApproval(selected);
     // The pause anchor belongs to the conversation being shown, not the app.
     // Clear the previous tab's value immediately; rendering a non-empty state
     // replaces it below, while a brand-new empty state correctly keeps null.
@@ -2607,7 +2611,12 @@ class AlpacaApp {
 
     // Send to Python (fast call, just starts a thread)
     try {
-      const request = this.api.send_message(tabId, text, base64s);
+      const request = this.api.send_message(
+        tabId,
+        text,
+        base64s,
+        tab.autoApprove !== false,
+      );
       tab.userSend = { started, request, images };
       const result = await request;
       if (!result.success) throw new Error(result.error);
@@ -2685,6 +2694,7 @@ class AlpacaApp {
    */
   _setStreamingComplete(tabId) {
     const tab = this.tabManager.getTab(tabId);
+    if (tab?.approvals?.length) this.onToolApprovals(tabId, []);
     // Stop also emits completion callbacks. Keep Send locked until Pop finishes.
     if (tab?.stopping) return;
     if (tab) {
@@ -2701,6 +2711,93 @@ class AlpacaApp {
     }
   }
 
+  onToolApprovals(tabId, pending) {
+    const tab = this.tabManager.getTab(tabId);
+    if (!tab) return;
+    if (!pending.length && !tab.approvals?.length) return;
+    tab.approvals = pending;
+    if (pending.length) {
+      // A reattached Pack tab may have missed the original streaming start.
+      tab.autoApprove ??= false;
+      tab.turnInProgress = true;
+      tab.agentActivity = null;
+      this.tabManager.setTabStreaming(tabId, true);
+      if (tabId === this.currentTabId) {
+        this.chatDisplay.clearAgentActivity();
+        this.inputArea.setApprovalTab(tab);
+        this.inputArea.setStreaming(true);
+      }
+    }
+    tab.button.classList.toggle("awaiting-approval", pending.length > 0);
+    this.tabManager.setTabActivity(
+      tabId,
+      pending.length ? "Needs approval" : null,
+    );
+    if (tabId === this.currentTabId) this._renderToolApproval(tab);
+  }
+
+  _renderToolApproval(tab) {
+    const panel = document.getElementById("tool-approval");
+    if (!panel) return;
+    const request = tab?.approvals?.[0];
+    panel.hidden = !request;
+    const allow = document.getElementById("approval-allow");
+    const deny = document.getElementById("approval-deny");
+    const detail = document.getElementById("approval-arguments");
+    const error = document.getElementById("approval-error");
+    allow.onclick = deny.onclick = null;
+    error.textContent = "";
+    detail.textContent = "";
+    if (!request) return;
+    const count = tab.approvals.length;
+    document.getElementById("approval-title").textContent =
+      `${request.agent} · Allow ${request.tool}?` +
+      (count > 1 ? ` (${count} pending)` : "");
+    const { command, ...rest } = request.arguments;
+    detail.textContent =
+      typeof command === "string"
+        ? command +
+          (Object.keys(rest).length
+            ? `\n\n${JSON.stringify(rest, null, 2)}`
+            : "")
+        : JSON.stringify(request.arguments, null, 2);
+    panel.scrollTop = 0;
+    allow.disabled = deny.disabled = tab.replyingTo === request.id;
+    const decide = async (approved) => {
+      if (
+        tab !== this.tabManager.getTab(this.currentTabId) ||
+        tab.approvals[0]?.id !== request.id ||
+        tab.replyingTo === request.id
+      )
+        return;
+      tab.replyingTo = request.id;
+      allow.disabled = deny.disabled = true;
+      try {
+        const result = await this.api.call(
+          "resolve_tool_approval",
+          tab.id,
+          request.id,
+          approved,
+        );
+        if (!result.success) throw new Error(result.error);
+        // Only the stream advances the queue. A later reply must never hide
+        // the next request or change another tab's controls.
+      } catch (e) {
+        if (tab.replyingTo !== request.id) return;
+        tab.replyingTo = null;
+        if (
+          this.currentTabId === tab.id &&
+          tab.approvals[0]?.id === request.id
+        ) {
+          error.textContent = e.message;
+          allow.disabled = deny.disabled = false;
+        }
+      }
+    };
+    allow.onclick = () => decide(true);
+    deny.onclick = () => decide(false);
+  }
+
   /**
    * Called by Python with what a Claude Code/Codex backend is doing now:
    * thinking, writing, or running a named tool. Kept on the tab so the
@@ -2708,7 +2805,7 @@ class AlpacaApp {
    */
   onAgentActivity(tabId, answerIndex, activity) {
     const tab = this.tabManager.getTab(tabId);
-    if (!tab || !tab.turnInProgress) return;
+    if (!tab || !tab.turnInProgress || tab.approvals?.length) return;
     const previous = tab.agentActivity;
     const same =
       previous &&
