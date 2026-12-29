@@ -64,10 +64,41 @@ class MarkdownInput {
     });
 
     this.editor.addEventListener("input", () => {
+      this._history = null;
       if (!this._isComposing) this._applyHighlight();
     });
 
     this.editor.addEventListener("keydown", (e) => {
+      if (
+        (e.key === "ArrowUp" || e.key === "ArrowDown") &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        !e.metaKey &&
+        !e.shiftKey &&
+        !this._isComposing &&
+        !e.isComposing &&
+        this.editor.selectionEnd === 0 &&
+        this.options.getHistory
+      ) {
+        // Track the question itself: switching tabs replaces the chat DOM.
+        const questions = this.options.getHistory();
+        const current = questions.indexOf(this._history?.question);
+        const up = e.key === "ArrowUp";
+        if (!up && current === -1) return;
+        const index = current === -1 ? questions.length : current;
+        const next = index + (up ? -1 : 1);
+        if (next < 0) return;
+
+        e.preventDefault();
+        const draft = current === -1 ? this.getValue() : this._history.draft;
+        const question = questions[next];
+        this.setValue(question ? question.dataset.rawText : draft);
+        if (question) this._history = { question, draft };
+        this.editor.setSelectionRange(0, 0);
+        this.editor.scrollTop = 0;
+        return;
+      }
+
       if (e.ctrlKey && e.key === "Enter") {
         e.preventDefault();
         if (this.options.onSend) this.options.onSend(this.getValue());
@@ -97,6 +128,7 @@ class MarkdownInput {
 
       if (e.key === "Tab") {
         e.preventDefault();
+        this._history = null;
         const start = this.editor.selectionStart;
         const end = this.editor.selectionEnd;
         this.editor.value =
@@ -320,13 +352,13 @@ class MarkdownInput {
   }
 
   setValue(text) {
+    this._history = null;
     this.editor.value = text;
     this._applyHighlight();
   }
 
   clear() {
-    this.editor.value = "";
-    this.overlay.innerHTML = "";
+    this.setValue("");
   }
 
   focus() {
@@ -353,6 +385,7 @@ class MarkdownInput {
   }
 
   _wrapSelection(marker) {
+    this._history = null;
     const start = this.editor.selectionStart;
     const end = this.editor.selectionEnd;
     const text = this.editor.value;

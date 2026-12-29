@@ -28,6 +28,38 @@ describe("MarkdownInput", () => {
     );
   }
 
+  it("browses previous messages only at offset zero and restores the draft", () => {
+    const draft = input.getValue();
+    const history = ["older", "**latest**\nmessage"].map((rawText) => ({
+      dataset: { rawText },
+    }));
+    input.options.getHistory = () => history;
+    const press = (key, options = {}) =>
+      input.editor.dispatchEvent(
+        new KeyboardEvent("keydown", { key, cancelable: true, ...options }),
+      );
+
+    for (const [start, end] of [
+      [1, 1],
+      [11, 11],
+      [0, 3],
+    ]) {
+      input.editor.setSelectionRange(start, end);
+      expect(press("ArrowUp")).toBe(true);
+    }
+    input.editor.setSelectionRange(0, 0);
+    expect(press("ArrowUp", { shiftKey: true })).toBe(true);
+    expect(input.getValue()).toBe(draft);
+
+    expect(press("ArrowUp")).toBe(false);
+    expect(input.getValue()).toBe("**latest**\nmessage");
+    press("ArrowUp");
+    expect(input.getValue()).toBe("older");
+    press("ArrowDown");
+    press("ArrowDown");
+    expect(input.getValue()).toBe(draft);
+  });
+
   it("moves the caret to the start of the current line with Ctrl+A", () => {
     input.editor.setSelectionRange(18, 18);
 

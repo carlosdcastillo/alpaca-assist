@@ -20,6 +20,12 @@ class InputArea {
 
     this.markdownInput = new MarkdownInput("markdown-input-container", {
       placeholder: "Type your message... (Ctrl+Enter to send)",
+      getHistory: () =>
+        Array.from(
+          document.querySelectorAll(
+            "#chat-container > .question[data-raw-text]",
+          ),
+        ).filter((question) => question.dataset.rawText.trim()),
       onSend: (text) => {
         if (this.isStreaming) {
           this.setStatus(
