@@ -214,6 +214,7 @@ class ChatDisplay {
     });
     document.addEventListener("keydown", (event) => {
       if (event.key === "Escape" && overlay.classList.contains("active")) {
+        event.preventDefault();
         this._closeImageOverlay();
       }
     });

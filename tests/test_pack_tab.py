@@ -339,6 +339,11 @@ class TestSetModel:
 
 
 class TestMutatingMethods:
+    def test_stop_timeout_reaches_the_bridge(self, pack_tab: PackTab) -> None:
+        pack_tab._transport.send_request.side_effect = PackTransportError("timed out")
+        with pytest.raises(PackTransportError, match="timed out"):
+            pack_tab.stop_streaming()
+
     def test_compact_conversation_mutates_then_resyncs(self, pack_tab: PackTab) -> None:
         transport = pack_tab._transport
         transport.connected = True

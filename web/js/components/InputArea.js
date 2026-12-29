@@ -204,10 +204,10 @@ class InputArea {
     }
   }
 
-  setStreaming(isStreaming) {
+  setStreaming(isStreaming, stopping = false) {
     this.isStreaming = isStreaming;
     this.sendBtn.disabled = isStreaming || !this.isConnected;
-    this.stopBtn.disabled = !isStreaming;
+    this.stopBtn.disabled = !isStreaming || !!stopping;
     // Keep the composer editable so another thought can be drafted while an
     // offloaded task runs. Sending remains disabled until the current turn ends.
     this.markdownInput.setDisabled(false);

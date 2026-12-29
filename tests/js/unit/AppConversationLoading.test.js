@@ -354,6 +354,7 @@ describe("whole-turn Stop control", () => {
       const send = app._onSendMessage("Edit me", []);
       const first = app._onStopStreaming();
       const second = app._onStopStreaming();
+      expect(app.inputArea.stopBtn).toBeDisabled();
       expect(app.api.stop_streaming).not.toHaveBeenCalled();
       jest.advanceTimersByTime(3000);
       accept({ success: true, answer_index: 1 });
@@ -419,6 +420,8 @@ describe("whole-turn Stop control", () => {
       await app._onSendMessage("Edit me", []);
       app.api.stop_streaming.mockResolvedValue({ success: false });
       await app._onStopStreaming();
+      expect(app.inputArea.stopBtn).not.toBeDisabled();
+      expect(app.inputArea.sendBtn).toBeDisabled();
       expect(app.api.pop_conversation).not.toHaveBeenCalled();
       expect(draft).toBe("");
     });

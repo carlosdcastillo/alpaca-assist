@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import logging
 import queue
+import socket
 import threading
 from typing import TYPE_CHECKING
 from typing import Any
@@ -181,20 +182,22 @@ class StreamingHandler:
         self._chat.stop_streaming_flag.set()
         self._chat._app_core.subagents.stop_tab(self._chat)
 
-        # close() alone waits for the buffered reader's lock until the CLI
-        # sends another byte. Interrupt the socket read before taking that lock.
+        # Interrupt the read, but leave close() to the reader: it needs the
+        # buffered reader's lock and can otherwise block the Pack RPC loop.
         response = self._current_response
         thread = self._current_thread
         if response is not None:
             try:
                 response.raw.shutdown()
-            except (AttributeError, OSError, RuntimeError, ValueError):
-                # Older urllib3, or a response already released to the pool.
-                pass
-            try:
-                response.close()
-            except Exception:
-                logger.debug("Stream already closed during Stop", exc_info=True)
+            except (AttributeError, ValueError):
+                # urllib3 < 2.3 has no shutdown(). For Connection: close,
+                # http.client's file still owns the socket after conn.sock clears.
+                try:
+                    response.raw._fp.fp.raw._sock.shutdown(socket.SHUT_RD)
+                except (AttributeError, OSError, ValueError):
+                    logger.debug("Stream socket unavailable during Stop", exc_info=True)
+            except (OSError, RuntimeError):
+                pass  # Already closed or released to the pool.
         # Let final content and timing reach the bridge before a quick Pop
         # removes the answer. Don't wait indefinitely for connection setup.
         if thread is not None and thread is not threading.current_thread():
@@ -265,6 +268,7 @@ class StreamingHandler:
                 allow_tool_dispatch=not manual,
             )
         finally:
+            response.close()
             if manual and self._chat.tool_approvals:
                 self._chat.set_tool_approvals([])
 

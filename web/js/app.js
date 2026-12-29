@@ -169,7 +169,8 @@ class AlpacaApp {
       }
     });
     document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && newTabDropdown.classList.contains("open")) {
+        e.preventDefault();
         closeNewTabDropdown();
       }
     });
@@ -462,13 +463,16 @@ class AlpacaApp {
             break;
         }
       }
-      // Escape closes dialogs, then find bar
-      if (e.key === "Escape") {
+      // Dismiss transient UI first. Holding Escape must not also stop a turn.
+      if (e.key === "Escape" && !e.defaultPrevented && !e.isComposing) {
         const overlay = document.getElementById("dialog-overlay");
         if (overlay && overlay.classList.contains("active")) {
           this._closeDialogs();
-        } else {
+        } else if (document.querySelector("#find-bar:not(.hidden)")) {
           this._closeFindBar();
+        } else if (!e.repeat && !this.inputArea.stopBtn.disabled) {
+          e.preventDefault();
+          this._onStopStreaming();
         }
       }
     });
@@ -1003,6 +1007,7 @@ class AlpacaApp {
     // Close menus on Escape
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
+        if (document.querySelector(".menu-category.active")) e.preventDefault();
         this._closeAllMenus();
         activeCategory = null;
       }
@@ -2203,7 +2208,7 @@ class AlpacaApp {
 
     // Sync input area streaming state with the tab's streaming state
     const isTabStreaming = this.tabManager.isTabStreaming(tabId);
-    this.inputArea.setStreaming(isTabStreaming);
+    this.inputArea.setStreaming(isTabStreaming, tab?.stopping);
 
     this._updateStatusBar();
   }
@@ -2676,17 +2681,28 @@ class AlpacaApp {
     // Measure intent at the click, even if a Pack send is still in flight.
     const send = tab.userSend;
     const quick = send && performance.now() - send.started <= AUTO_POP_MS;
-    tab.stopping = true;
+    tab.stopping = { completed: false };
+    this.inputArea.setStreaming(true, tab.stopping);
     try {
       // A failed send never added a turn. Popping would delete the previous one.
       if (send && !(await send.request.catch(() => null))?.success) return;
-      const stopped = await this.api.stop_streaming(tabId);
-      if (
-        !stopped.success ||
-        !quick ||
-        tabId !== this.currentTabId ||
-        this.inputArea.getValue()
-      )
+      const stopped = await this.api.stop_streaming(tabId).catch((error) => ({
+        success: false,
+        error: error.message,
+      }));
+      if (!stopped.success) {
+        if (!tab.stopping.completed) {
+          this._showToast(
+            `Stop not confirmed: ${stopped.error || "Try again"}`,
+            {
+              type: "error",
+            },
+          );
+        }
+        return;
+      }
+      tab.stopping.completed = true;
+      if (!quick || tabId !== this.currentTabId || this.inputArea.getValue())
         return;
       const result = await this.api.pop_conversation(tabId);
       if (!result.success || !result.popped) return;
@@ -2700,8 +2716,10 @@ class AlpacaApp {
       await this.updatePoller.flush();
       await this._reloadConversationDisplay(tabId);
     } finally {
+      const complete = tab.stopping.completed;
       tab.stopping = false;
-      this._setStreamingComplete(tabId);
+      if (complete) this._setStreamingComplete(tabId);
+      else if (tabId === this.currentTabId) this.inputArea.setStreaming(true);
       if (tabId === this.currentTabId) this._updateStatusBar();
     }
   }
@@ -2713,7 +2731,10 @@ class AlpacaApp {
     const tab = this.tabManager.getTab(tabId);
     if (tab?.approvals?.length) this.onToolApprovals(tabId, []);
     // Stop also emits completion callbacks. Keep Send locked until Pop finishes.
-    if (tab?.stopping) return;
+    if (tab?.stopping) {
+      tab.stopping.completed = true;
+      return;
+    }
     if (tab) {
       tab.userSend = null;
       tab.turnInProgress = false;
@@ -2743,7 +2764,7 @@ class AlpacaApp {
       if (tabId === this.currentTabId) {
         this.chatDisplay.clearAgentActivity();
         this.inputArea.setApprovalTab(tab);
-        this.inputArea.setStreaming(true);
+        this.inputArea.setStreaming(true, tab.stopping);
       }
     }
     tab.button.classList.toggle("awaiting-approval", pending.length > 0);
@@ -2906,7 +2927,7 @@ class AlpacaApp {
     if (tabId === this.currentTabId) {
       this.chatDisplay.setStreaming(true);
       this.chatDisplay.startAnswerTimer(answerIndex);
-      this.inputArea.setStreaming(true);
+      this.inputArea.setStreaming(true, tab?.stopping);
       this._startStatusTicker();
       this._updateStatusBar();
     }
@@ -2929,7 +2950,10 @@ class AlpacaApp {
     // Only update UI if this is the current tab
     if (tabId === this.currentTabId) {
       this.chatDisplay.setStreaming(false);
-      this.inputArea.setStreaming(this.tabManager.isTabStreaming(tabId));
+      this.inputArea.setStreaming(
+        this.tabManager.isTabStreaming(tabId),
+        this.tabManager.getTab(tabId)?.stopping,
+      );
       this._updateStatusBar();
     }
   }

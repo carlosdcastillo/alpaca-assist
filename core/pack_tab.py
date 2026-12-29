@@ -620,14 +620,12 @@ class PackTab:
         return result["success"] is True
 
     def stop_streaming(self) -> None:
-        try:
-            self._transport.send_request(
-                "stop_streaming",
-                {},
-                timeout=STOP_STREAMING_TIMEOUT,
-            )
-        except PackTransportError as e:
-            logger.warning(f"Pack tab {self.tab_id} stop_streaming failed: {e}")
+        # The bridge must not authorize a quick Pop on an unconfirmed Stop.
+        self._transport.send_request(
+            "stop_streaming",
+            {},
+            timeout=STOP_STREAMING_TIMEOUT,
+        )
 
     def set_model(self, model: str) -> dict[str, Any]:
         """Change and persist the model used by the remote ChatTab."""
