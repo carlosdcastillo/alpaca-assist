@@ -98,6 +98,7 @@ class AlpacaApp {
 
     document.addEventListener("tabClosed", (e) => {
       if (this.currentTabId === e.detail.tabId) {
+        this.inputArea.setActiveTab(null);
         this._renderToolApproval(null);
         this.chatDisplay.clear();
       }
@@ -2146,7 +2147,7 @@ class AlpacaApp {
   async _onTabSwitched(tabId) {
     this.currentTabId = tabId;
     const selected = this.tabManager.getTab(tabId);
-    this.inputArea.setApprovalTab(selected);
+    this.inputArea.setActiveTab(selected);
     this._renderToolApproval(selected);
     // The pause anchor belongs to the conversation being shown, not the app.
     // Clear the previous tab's value immediately; rendering a non-empty state
@@ -2780,7 +2781,7 @@ class AlpacaApp {
       this.tabManager.setTabStreaming(tabId, true);
       if (tabId === this.currentTabId) {
         this.chatDisplay.clearAgentActivity();
-        this.inputArea.setApprovalTab(tab);
+        this.inputArea.setActiveTab(tab);
         this.inputArea.setStreaming(true, tab.stopping);
       }
     }

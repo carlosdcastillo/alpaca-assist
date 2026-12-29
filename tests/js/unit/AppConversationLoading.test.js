@@ -1,6 +1,7 @@
 require("../../../web/js/app.js");
 require("../../../web/js/UpdatePoller.js");
 require("../../../web/js/components/TabManager.js");
+require("../../../web/js/components/MarkdownInput.js");
 require("../../../web/js/components/InputArea.js");
 
 describe("loading earlier messages", () => {
@@ -76,7 +77,7 @@ describe("AlpacaApp conversation display loading", () => {
       getTab: jest.fn(() => ({ title: "New Task" })),
       isTabStreaming: jest.fn(() => false),
     };
-    app.inputArea = { setStreaming: jest.fn(), setApprovalTab: jest.fn() };
+    app.inputArea = { setStreaming: jest.fn(), setActiveTab: jest.fn() };
   });
 
   afterEach(() => jest.useRealTimers());
@@ -220,7 +221,11 @@ describe("whole-turn Stop control", () => {
     app.inputArea.sendBtn = document.getElementById("send");
     app.inputArea.stopBtn = document.getElementById("stop");
     app.inputArea.isConnected = true;
-    app.inputArea.markdownInput = { setDisabled() {}, setPlaceholder() {} };
+    document.body.insertAdjacentHTML("beforeend", '<div id="editor"></div>');
+    app.inputArea.markdownInput = new window.MarkdownInput("editor");
+    app.inputArea.attachBtn = document.createElement("button");
+    app.inputArea.attachedImages = [];
+    app.inputArea.setActiveTab(app.tabManager.getTab("parent"));
     app.chatDisplay = {
       clear() {},
       setStreaming() {},
@@ -240,6 +245,25 @@ describe("whole-turn Stop control", () => {
     ]) {
       app[name] = () => {};
     }
+  });
+
+  it("keeps unsent text and images with their tab, including cleared drafts", async () => {
+    const input = app.inputArea;
+    input.setValue("  parent\nnext line  ");
+    input.attachedImages.push({ filename: "parent.png" });
+    await app._onTabSwitched("child");
+    expect(input.getValue()).toBe("");
+    expect(input.attachedImages).toEqual([]);
+    input.setValue("child draft");
+    await app._onTabSwitched("parent");
+    expect(input.getValue()).toBe("  parent\nnext line  ");
+    expect(input.attachedImages).toEqual([{ filename: "parent.png" }]);
+    input.clear();
+    await app._onTabSwitched("child");
+    expect(input.getValue()).toBe("child draft");
+    await app._onTabSwitched("parent");
+    expect(input.getValue()).toBe("");
+    expect(input.attachedImages).toEqual([]);
   });
 
   it("routes decisions to the displayed tab and ignores stale replies", async () => {

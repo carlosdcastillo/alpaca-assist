@@ -134,6 +134,7 @@ class InputArea {
     }
 
     try {
+      const tab = this.activeTab;
       const result = await this.api.attach_image();
 
       // User cancelled the dialog
@@ -148,6 +149,10 @@ class InputArea {
       }
 
       const { images, error } = result;
+      if (tab !== this.activeTab) {
+        tab?.draft?.images.push(...images);
+        return;
+      }
       this.attachedImages.push(...images);
       this._updateAttachButton();
       const summary =
@@ -275,8 +280,20 @@ class InputArea {
     }
   }
 
-  setApprovalTab(tab) {
-    this.activeTab = tab;
+  setActiveTab(tab) {
+    if (tab !== this.activeTab) {
+      if (this.activeTab) {
+        this.activeTab.draft = {
+          text: this.getValue(),
+          images: this.attachedImages,
+        };
+      }
+      this.activeTab = tab;
+      this.setValue(tab?.draft?.text ?? "");
+      this.attachedImages = tab?.draft?.images ?? [];
+      if (tab) delete tab.draft;
+      this._updateAttachButton();
+    }
     this._refreshApproval();
   }
 
