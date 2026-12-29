@@ -864,7 +864,7 @@ def test_cli_jsonl_emits_heartbeats_during_a_silent_gap() -> None:
     # A CLI tool call (e.g. rendering several images/videos) can run for
     # minutes without printing a line; heartbeats are what keep the local
     # watchdog from warning during that entirely-legitimate silence. A low
-    # heartbeat interval here stands in for the real ~20s one so the test
+    # heartbeat interval here stands in for the real one so the test
     # doesn't sleep long.
     command = [
         sys.executable,
@@ -1219,6 +1219,64 @@ def test_claude_cli_tool_folds_are_bounded_and_never_empty() -> None:
         )
         == "[image result omitted]"
     )
+
+
+def test_stop_and_pop_during_silent_claude_tool() -> None:
+    from http.server import ThreadingHTTPServer
+
+    from core.chat_tab import ChatTab
+
+    activity = threading.Event()
+    exited = threading.Event()
+    app = MagicMock()
+    app.get_available_mcp_tools.return_value = []
+    app.get_system_prompt.return_value = ""
+    app.pack_task_service.return_value.control_file = None
+    app.api.on_agent_activity.side_effect = lambda *_: activity.set()
+    server = ThreadingHTTPServer(("127.0.0.1", 0), OllamaRequestHandler)
+    app.preferences = {
+        "model": "claude-code/sonnet",
+        "api_url": f"http://127.0.0.1:{server.server_port}",
+    }
+    tab = ChatTab("test", "Test", app, 42)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    def silent_cli(*args, **kwargs):
+        try:
+            yield from _run_cli_jsonl(
+                [sys.executable, "-c", "import time; time.sleep(5)"],
+                "",
+            )
+        finally:
+            exited.set()
+
+    try:
+        with (
+            patch(
+                "anthropic_ollama_server.get_client_for_model",
+                return_value=ClaudeCodeCLIClient(),
+            ),
+            patch("anthropic_ollama_server._run_cli_jsonl", silent_cli),
+        ):
+            tab.handle_user_message("edit me", [])
+            assert activity.wait(3)
+            # Let the reader block on the next line after the starting event.
+            time.sleep(0.1)
+            started = time.monotonic()
+            tab.stop_streaming()
+            assert time.monotonic() - started < 0.75
+            assert tab.pop_conversation() == {
+                "popped": True,
+                "question": "edit me",
+                "images": [],
+            }
+            assert exited.wait(3)
+            assert tab.chat_state.questions == []
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(5)
 
 
 def test_cli_jsonl_kills_the_cli_when_the_consumer_stops_early() -> None:

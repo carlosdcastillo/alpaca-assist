@@ -1961,14 +1961,9 @@ def _prepare_cli_images(
     return _flatten_transcript(prepared), temp_dir, paths
 
 
-# Well under StreamingHandler.STREAM_TIMEOUT's 120s read timeout
-# (core/chat_tab_streaming.py) — CLI backends can go silent for minutes
-# while a tool call (e.g. rendering several images/videos) runs with no
-# stdout in between, unlike token-streaming models where the assumption
-# "at least one byte per token" holds. A heartbeat this frequent keeps the
-# local HTTP socket alive through those gaps without the client ever
-# needing to know a CLI subprocess is involved.
-_CLI_HEARTBEAT_INTERVAL_SECS = 20
+# During a silent tool call this write is also how the proxy discovers
+# Stop closed the connection and tears down the CLI process tree.
+_CLI_HEARTBEAT_INTERVAL_SECS = 1
 
 
 # How long a CLI gets to exit on its own once its stdout has closed, and to die
@@ -2129,9 +2124,7 @@ def _run_cli_jsonl(
 
         while True:
             try:
-                raw_line = line_queue.get(
-                    timeout=1 if pending.requests else _CLI_HEARTBEAT_INTERVAL_SECS,
-                )
+                raw_line = line_queue.get(timeout=_CLI_HEARTBEAT_INTERVAL_SECS)
             except queue.Empty:
                 yield from read_media_events()
                 yield {"type": "cli_heartbeat"}

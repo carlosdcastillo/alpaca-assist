@@ -181,13 +181,24 @@ class StreamingHandler:
         self._chat.stop_streaming_flag.set()
         self._chat._app_core.subagents.stop_tab(self._chat)
 
-        # Close the underlying HTTP response to unblock any iter_lines() call
-        # that is waiting for bytes on a dead or very slow connection.
-        if self._current_response is not None:
+        # close() alone waits for the buffered reader's lock until the CLI
+        # sends another byte. Interrupt the socket read before taking that lock.
+        response = self._current_response
+        thread = self._current_thread
+        if response is not None:
             try:
-                self._current_response.close()
-            except Exception:
+                response.raw.shutdown()
+            except (AttributeError, OSError, RuntimeError, ValueError):
+                # Older urllib3, or a response already released to the pool.
                 pass
+            try:
+                response.close()
+            except Exception:
+                logger.debug("Stream already closed during Stop", exc_info=True)
+        # Let final content and timing reach the bridge before a quick Pop
+        # removes the answer. Don't wait indefinitely for connection setup.
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=1)
 
         # Reset streaming flags
         self._chat._streaming = False
