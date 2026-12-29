@@ -2123,7 +2123,11 @@ class AlpacaApp {
   // Pack refreshes rebuild the DOM again after a tab switch. Read the live
   // activity after the fetch: the tool may have changed or finished meanwhile.
   _restoreAgentActivity(tab) {
-    if (!tab?.turnInProgress || !tab.agentActivity || tab.userSend?.pending)
+    if (
+      !tab?.turnInProgress ||
+      !tab.agentActivity ||
+      tab.userSend?.pendingContent
+    )
       return;
     const { answerIndex } = tab.agentActivity;
     // The Pack turn may have finished while disconnected, so the timing
@@ -2612,7 +2616,9 @@ class AlpacaApp {
     const tabId = this.currentTabId;
     const tab = this.tabManager.getTab(tabId);
     if (!tab || !text.trim()) return;
-    const started = performance.now();
+    // Pack only shows the question after acknowledgement. Don't spend the
+    // AutoPop window waiting for SSH or remote Claude Code setup.
+    const started = tab.isPack ? null : performance.now();
 
     // Transform image data for different consumers:
     // - ChatDisplay.addQuestion needs data URI strings (data:image/jpeg;base64,...)
@@ -2634,18 +2640,23 @@ class AlpacaApp {
         base64s,
         tab.autoApprove !== false,
       );
-      // Pack can push activity over SSH before send_message returns. Don't
-      // create its answer above the question while waiting for confirmation.
-      const send = { started, request, images, pending: true };
+      // Pack can push both activity and text before send_message returns.
+      // Neither should create an answer above the unconfirmed question.
+      const pendingContent = [];
+      const send = { started, request, images, pendingContent };
       tab.userSend = send;
       const result = await request;
-      send.pending = false;
+      send.pendingContent = null;
       if (!result.success) throw new Error(result.error);
+      send.started ??= performance.now();
       if (tabId !== this.currentTabId) return;
       this.chatDisplay.addQuestion(text, dataUris, {
         timestamp: Date.now() / 1000,
         previousEnd: this._lastTurnEnd,
       });
+      for (const update of pendingContent) {
+        this.chatDisplay.appendContent(update);
+      }
       this._restoreAgentActivity(tab);
     } catch (e) {
       // Nothing was actually persisted on the Python side, so don't show a
@@ -2680,7 +2691,10 @@ class AlpacaApp {
 
     // Measure intent at the click, even if a Pack send is still in flight.
     const send = tab.userSend;
-    const quick = send && performance.now() - send.started <= AUTO_POP_MS;
+    const quick =
+      send &&
+      (send.started === null ||
+        performance.now() - send.started <= AUTO_POP_MS);
     tab.stopping = { completed: false };
     this.inputArea.setStreaming(true, tab.stopping);
     try {
@@ -2706,6 +2720,9 @@ class AlpacaApp {
         return;
       const result = await this.api.pop_conversation(tabId);
       if (!result.success || !result.popped) return;
+      // Pack refreshes must not recreate the removed answer for live activity
+      // while Stop keeps the composer locked through the reload.
+      tab.turnInProgress = false;
       if (tabId === this.currentTabId) {
         this.inputArea.restoreMessage(result.question, send.images);
       } else {
@@ -2863,7 +2880,7 @@ class AlpacaApp {
       tabId,
       window.ChatDisplay.describeActivity(activity),
     );
-    if (tabId === this.currentTabId && !tab.userSend?.pending) {
+    if (tabId === this.currentTabId && !tab.userSend?.pendingContent) {
       this.chatDisplay.setAgentActivity(answerIndex, tab.agentActivity);
     }
   }
@@ -2895,8 +2912,9 @@ class AlpacaApp {
       return;
     }
 
-    console.log(`[APP DEBUG] Calling chatDisplay.appendContent`);
-    this.chatDisplay.appendContent(update);
+    const pending = this.tabManager.getTab(tabId)?.userSend?.pendingContent;
+    if (pending) pending.push(update);
+    else this.chatDisplay.appendContent(update);
 
     // Refresh status bar: immediately when metrics arrive, throttled otherwise
     if (update.metrics) {

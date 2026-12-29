@@ -346,12 +346,35 @@ describe("whole-turn Stop control", () => {
       expect(app.inputArea.sendBtn).not.toBeDisabled();
     });
 
+    it.each([
+      [2000, "Edit me"],
+      [2001, ""],
+    ])("measures Stop from Pack confirmation (%i ms)", async (ms, expected) => {
+      require("../../../web/js/components/ChatDisplay.js");
+      app.tabManager.getTab("parent").isPack = true;
+      app.chatDisplay.answerTimings = new Map();
+      app.chatDisplay.setAgentActivity = jest.fn();
+      const send = app._onSendMessage("Edit me", []);
+      app.onStreamingStart("parent", 1);
+      app.onAgentActivity("parent", 1, {
+        agent: "Claude Code",
+        state: "starting",
+      });
+      jest.advanceTimersByTime(2500);
+      await send;
+      jest.advanceTimersByTime(ms);
+      await app._onStopStreaming();
+      expect(draft).toBe(expected);
+    });
+
     it("orders a double Stop behind send and uses click time even when the bridge is slow", async () => {
+      app.tabManager.getTab("parent").isPack = true;
       let accept;
       app.api.send_message.mockReturnValue(
         new Promise((resolve) => (accept = resolve)),
       );
       const send = app._onSendMessage("Edit me", []);
+      jest.advanceTimersByTime(2500);
       const first = app._onStopStreaming();
       const second = app._onStopStreaming();
       expect(app.inputArea.stopBtn).toBeDisabled();

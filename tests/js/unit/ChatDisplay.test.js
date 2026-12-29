@@ -127,6 +127,43 @@ describe("ChatDisplay", () => {
     app.onTurnTiming("pack", 3, { wall_ms: 1000 });
     await refresh;
     expect(container.querySelector(".agent-activity")).toBeNull();
+
+    // A quick Stop rebuilds history before it unlocks the composer.
+    app.onStreamingStart("pack", 4);
+    tab.isStreaming = true;
+    tab.userSend = {
+      started: performance.now(),
+      request: Promise.resolve({ success: true }),
+      images: [],
+    };
+    app.api.stop_streaming = async () => ({ success: true });
+    app.api.pop_conversation = async () => ({
+      success: true,
+      popped: true,
+      question: "Edit me",
+    });
+    app.inputArea.getValue = () => "";
+    app.inputArea.restoreMessage = jest.fn();
+    app.updatePoller = { flush: async () => app.onTurnTiming("pack", 4, {}) };
+    await app._onStopStreaming();
+    expect(app.inputArea.restoreMessage).toHaveBeenCalledWith("Edit me", []);
+    expect(container.querySelector(".answer-wrapper")).toBeNull();
+
+    // The resend reuses the popped index. Pack can stream before it replies.
+    app.api.send_message = async () => ({ success: true, answer_index: 4 });
+    app._scheduleStatusUpdate = jest.fn();
+    const resend = app._onSendMessage("Edited", []);
+    app.onStreamingStart("pack", 4);
+    for (const content of ["First", " second. "]) {
+      app.onContentUpdate("pack", { type: "text", answer_index: 4, content });
+    }
+    expect(container.querySelector(".answer-wrapper")).toBeNull();
+    await resend;
+    expect(container.querySelectorAll(".answer-wrapper")).toHaveLength(1);
+    expect(
+      container.querySelector(".question + .answer-wrapper"),
+    ).toHaveTextContent("First second.");
+    app.onTurnTiming("pack", 4, { wall_ms: 500 });
   });
 
   it.each(["legacy", "graph"])(
