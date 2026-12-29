@@ -62,9 +62,9 @@ class PackDaemonAdapter:
     Every push that would normally go to JS (on_streaming_start,
     on_content_update, on_streaming_end, on_error, update_tab_title)
     instead becomes a notification written to whichever socket connection
-    is currently attached — dropped silently if nobody is attached, which
-    is safe: on reattach the local side re-fetches full state via `attach`
-    rather than replaying missed events (see core/pack_tab.py).
+    is currently attached. The local side re-fetches history via `attach`.
+    Live activity isn't in history, so replay the current turn's start and
+    latest activity when a client connects, before any newer notifications.
 
     inject_tool_fold/wait_for_fold_rendered/on_new_qa_turn mirror
     webview_api.py's real bookkeeping (webview_api.py:1007-1017,
@@ -76,6 +76,8 @@ class PackDaemonAdapter:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._conn: PackConnection | None = None
+        self._stream_start: dict[str, Any] | None = None
+        self._activity: dict[str, Any] | None = None
         self._fold_rendered_events: dict[str, threading.Event] = {}
         self._answer_index: dict[str, int] = {}
         self._tab: Any | None = None
@@ -83,6 +85,10 @@ class PackDaemonAdapter:
     def set_connection(self, conn: PackConnection | None) -> None:
         with self._lock:
             self._conn = conn
+            if conn is not None and self._stream_start is not None:
+                conn.send_notification("on_streaming_start", self._stream_start)
+                if self._activity is not None:
+                    conn.send_notification("on_agent_activity", self._activity)
 
     def read_history(self, method: str, arguments: dict[str, Any]) -> dict[str, Any]:
         import internal_tools
@@ -111,6 +117,13 @@ class PackDaemonAdapter:
 
     def _notify(self, method: str, params: dict[str, Any]) -> None:
         with self._lock:
+            if method == "on_streaming_start":
+                self._stream_start = params
+                self._activity = None
+            elif method == "on_agent_activity":
+                self._activity = params
+            elif method in ("on_turn_timing", "on_error"):
+                self._stream_start = self._activity = None
             conn = self._conn
         if conn is not None:
             conn.send_notification(method, params)

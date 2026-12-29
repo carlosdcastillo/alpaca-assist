@@ -2111,7 +2111,24 @@ class AlpacaApp {
     if (result.success && result.state) {
       this._renderConversationState(result.state);
     }
+    this._restoreAgentActivity(this.tabManager.getTab(tabId));
     this._updateStatusBar();
+  }
+
+  // Pack refreshes rebuild the DOM again after a tab switch. Read the live
+  // activity after the fetch: the tool may have changed or finished meanwhile.
+  _restoreAgentActivity(tab) {
+    if (!tab?.turnInProgress || !tab.agentActivity) return;
+    const { answerIndex } = tab.agentActivity;
+    // The Pack turn may have finished while disconnected, so the timing
+    // in the refreshed history is the only completion signal we received.
+    if (tab.isPack && this.chatDisplay.answerTimings.has(answerIndex)) {
+      this._setStreamingComplete(this.currentTabId);
+      this._stopStatusTicker();
+      return;
+    }
+    this.chatDisplay.setAgentActivity(answerIndex, tab.agentActivity);
+    this.chatDisplay.scrollToBottom();
   }
 
   /**
@@ -2179,12 +2196,7 @@ class AlpacaApp {
       );
       delete tab.pendingDraft;
     }
-    if (tab?.turnInProgress && tab.agentActivity) {
-      this.chatDisplay.setAgentActivity(
-        tab.agentActivity.answerIndex,
-        tab.agentActivity,
-      );
-    }
+    this._restoreAgentActivity(tab);
     if (tab) {
       document.title = `Alpaca Assist - ${tab.title}`;
     }

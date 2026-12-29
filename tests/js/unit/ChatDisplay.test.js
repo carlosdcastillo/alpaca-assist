@@ -82,6 +82,39 @@ describe("ChatDisplay", () => {
     jest.clearAllMocks();
   });
 
+  it("keeps live tool progress through a Pack refresh until the turn ends", async () => {
+    const tab = { isPack: true, turnInProgress: true };
+    const app = Object.assign(Object.create(window.AlpacaApp.prototype), {
+      currentTabId: "pack",
+      chatDisplay,
+      tabManager: {
+        getTab: () => tab,
+        setTabOffline() {},
+        setTabActivity() {},
+        setTabStreaming() {},
+      },
+      inputArea: { setStreaming() {} },
+      api: {
+        get_conversation_state: async () => ({ success: true, state: {} }),
+      },
+      _updateStatusBar() {},
+      _renderConversationState() {},
+    });
+    app.onAgentActivity("pack", 3, { state: "tool", tool: "Bash" });
+    expect(container.querySelector(".agent-activity")).toHaveTextContent(
+      "Bash",
+    );
+    await app.onPackStateSynced("pack");
+    expect(container.querySelector(".agent-activity")).toHaveTextContent(
+      "Bash",
+    );
+
+    const refresh = app.onPackStateSynced("pack");
+    app.onTurnTiming("pack", 3, { wall_ms: 1000 });
+    await refresh;
+    expect(container.querySelector(".agent-activity")).toBeNull();
+  });
+
   it.each(["legacy", "graph"])(
     "restores %s history in order at the bottom, then respects live scroll position",
     (format) => {

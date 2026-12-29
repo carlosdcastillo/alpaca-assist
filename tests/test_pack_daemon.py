@@ -161,6 +161,26 @@ class TestPackDaemonAdapter:
         )
         adapter.on_error("tab-1", "boom")
 
+    def test_reconnect_replays_only_the_current_tool_until_turn_end(self) -> None:
+        adapter = PackDaemonAdapter()
+        adapter.on_streaming_start("remote", 3)
+        adapter.on_agent_activity("remote", 3, {"state": "thinking"})
+        tool = {"state": "tool", "tool": "Bash"}
+        adapter.on_agent_activity("remote", 3, tool)
+
+        conn = MagicMock()
+        adapter.set_connection(conn)
+        start = {"tab_id": "remote", "answer_index": 3}
+        assert [c.args for c in conn.send_notification.call_args_list] == [
+            ("on_streaming_start", start),
+            ("on_agent_activity", {**start, "activity": tool}),
+        ]
+        adapter.set_connection(None)
+        adapter.on_turn_timing("remote", 3, {"wall_ms": 1000})
+        conn.reset_mock()
+        adapter.set_connection(conn)
+        conn.send_notification.assert_not_called()
+
     def test_notify_forwards_to_attached_connection(self) -> None:
         adapter = PackDaemonAdapter()
         conn = MagicMock()
