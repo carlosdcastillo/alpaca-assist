@@ -82,8 +82,13 @@ describe("ChatDisplay", () => {
     jest.clearAllMocks();
   });
 
-  it("keeps live tool progress through a Pack refresh until the turn ends", async () => {
-    const tab = { isPack: true, turnInProgress: true };
+  it("keeps Pack progress visible before tool details and through refresh", async () => {
+    const tab = { isPack: true };
+    Object.defineProperties(container, {
+      scrollHeight: { get: () => 800 + container.children.length * 150 },
+      clientHeight: { value: 300 },
+    });
+    container.scrollTop = 500;
     const app = Object.assign(Object.create(window.AlpacaApp.prototype), {
       currentTabId: "pack",
       chatDisplay,
@@ -97,10 +102,19 @@ describe("ChatDisplay", () => {
       api: {
         get_conversation_state: async () => ({ success: true, state: {} }),
       },
+      _startStatusTicker() {},
       _updateStatusBar() {},
       _renderConversationState() {},
     });
+    app.onStreamingStart("pack", 3);
+    expect(container.querySelector(".agent-activity")).toHaveTextContent(
+      "Working remotely",
+    );
+    expect(container.scrollTop).toBe(container.scrollHeight);
+    container.scrollTop = 0;
     app.onAgentActivity("pack", 3, { state: "tool", tool: "Bash" });
+    expect(container.scrollTop).toBe(0);
+    expect(container.querySelectorAll(".agent-activity")).toHaveLength(1);
     expect(container.querySelector(".agent-activity")).toHaveTextContent(
       "Bash",
     );

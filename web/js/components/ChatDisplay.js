@@ -1078,6 +1078,9 @@ class ChatDisplay {
       return;
     }
 
+    const followActivity =
+      this._activity?.answerIndex === foldData.answerIndex &&
+      this._isNearBottom();
     const fold = this._createFoldElement(foldData);
     const wrapper = bd.answerWrapper;
 
@@ -1111,6 +1114,7 @@ class ChatDisplay {
     this.injectedFolds.set(key, foldData);
     this.pendingFolds.delete(key);
     this._keepActivityLast(bd);
+    if (followActivity) this.scrollToBottom();
     if (
       foldData.type === "result" &&
       this.answerTimings.has(foldData.answerIndex)
@@ -1763,6 +1767,7 @@ class ChatDisplay {
    */
   static describeActivity(a) {
     const agent = a.agent || "Agent";
+    if (a.state === "remote") return "Working remotely";
     if (a.state === "starting") return `Starting ${agent}`;
     if (a.state === "writing") return `${agent} is writing`;
     if (a.state === "tool")
@@ -1779,6 +1784,7 @@ class ChatDisplay {
    * nothing else on the page moves.
    */
   setAgentActivity(answerIndex, activity) {
+    const nearBottom = this._isNearBottom();
     // CLI turns often run tools before their first token, and the answer
     // wrapper is otherwise only created by the first content update.
     if (!this.answerBuffers.has(answerIndex)) {
@@ -1827,6 +1833,7 @@ class ChatDisplay {
     el.title = ChatDisplay.describeActivity(activity);
     this._tickAgentActivity();
     this._keepActivityLast(bd);
+    if (nearBottom) this.scrollToBottom();
   }
 
   /** Remove the activity line, e.g. when the turn ends. */

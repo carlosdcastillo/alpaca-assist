@@ -2118,7 +2118,8 @@ class AlpacaApp {
   // Pack refreshes rebuild the DOM again after a tab switch. Read the live
   // activity after the fetch: the tool may have changed or finished meanwhile.
   _restoreAgentActivity(tab) {
-    if (!tab?.turnInProgress || !tab.agentActivity) return;
+    if (!tab?.turnInProgress || !tab.agentActivity || tab.userSend?.pending)
+      return;
     const { answerIndex } = tab.agentActivity;
     // The Pack turn may have finished while disconnected, so the timing
     // in the refreshed history is the only completion signal we received.
@@ -2128,7 +2129,6 @@ class AlpacaApp {
       return;
     }
     this.chatDisplay.setAgentActivity(answerIndex, tab.agentActivity);
-    this.chatDisplay.scrollToBottom();
   }
 
   /**
@@ -2629,14 +2629,19 @@ class AlpacaApp {
         base64s,
         tab.autoApprove !== false,
       );
-      tab.userSend = { started, request, images };
+      // Pack can push activity over SSH before send_message returns. Don't
+      // create its answer above the question while waiting for confirmation.
+      const send = { started, request, images, pending: true };
+      tab.userSend = send;
       const result = await request;
+      send.pending = false;
       if (!result.success) throw new Error(result.error);
       if (tabId !== this.currentTabId) return;
       this.chatDisplay.addQuestion(text, dataUris, {
         timestamp: Date.now() / 1000,
         previousEnd: this._lastTurnEnd,
       });
+      this._restoreAgentActivity(tab);
     } catch (e) {
       // Nothing was actually persisted on the Python side, so don't show a
       // bubble implying it was sent — restore the text instead so it isn't
@@ -2713,6 +2718,7 @@ class AlpacaApp {
       tab.userSend = null;
       tab.turnInProgress = false;
       tab.agentActivity = null;
+      tab.packAnswerIndex = null;
     }
     this.tabManager.setTabStreaming(tabId, false);
     this.tabManager.setTabActivity(tabId, null);
@@ -2745,6 +2751,9 @@ class AlpacaApp {
       tabId,
       pending.length ? "Needs approval" : null,
     );
+    if (!pending.length && tab.packAnswerIndex != null) {
+      this.onAgentActivity(tabId, tab.packAnswerIndex, { state: "remote" });
+    }
     if (tabId === this.currentTabId) this._renderToolApproval(tab);
   }
 
@@ -2833,7 +2842,7 @@ class AlpacaApp {
       tabId,
       window.ChatDisplay.describeActivity(activity),
     );
-    if (tabId === this.currentTabId) {
+    if (tabId === this.currentTabId && !tab.userSend?.pending) {
       this.chatDisplay.setAgentActivity(answerIndex, tab.agentActivity);
     }
   }
@@ -2886,6 +2895,12 @@ class AlpacaApp {
     this.tabManager.setTabStreaming(tabId, true);
     // Receiving any live notification proves a Pack tab's connection is up.
     this.tabManager.setTabOffline(tabId, false);
+    // Not all remote backends report individual tool starts. Show progress
+    // from the stream start until more specific activity replaces it.
+    if (tab?.isPack) {
+      tab.packAnswerIndex = answerIndex;
+      this.onAgentActivity(tabId, answerIndex, { state: "remote" });
+    }
 
     // Only update UI if this is the current tab
     if (tabId === this.currentTabId) {
