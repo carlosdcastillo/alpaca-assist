@@ -1809,7 +1809,7 @@ def _cli_mcp_servers(
     # writes the store directly (see artifact_mcp_server._client).
     artifact_script = os.path.join(os.path.dirname(__file__), "artifact_mcp_server.py")
     if os.path.isfile(artifact_script):
-        artifact_env = {"ALPACA_CLI_MEDIA_EVENTS": media_event_path}
+        artifact_env = media_env.copy()
         if surface_socket:
             session_dir = os.path.dirname(os.path.dirname(surface_socket))
             artifact_env["ALPACA_ARTIFACT_SOCKET"] = os.path.join(

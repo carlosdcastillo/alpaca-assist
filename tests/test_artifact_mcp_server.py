@@ -11,6 +11,30 @@ from core.artifact_protocol import parse_artifact_result
 
 
 @pytest.mark.asyncio
+async def test_download_link_is_pack_only_and_encodes_workspace_paths(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("ALPACA_ARTIFACT_SOCKET", raising=False)
+    monkeypatch.delenv("ALPACA_CLI_MEDIA_EVENTS", raising=False)
+    monkeypatch.setenv("ALPACA_WORKSPACE", str(tmp_path))
+    source = tmp_path / "report #1 (final).zip"
+    source.write_bytes(b"private file contents")
+    assert "download_file" not in {
+        t.name for t in await artifact_mcp_server.list_tools()
+    }
+
+    monkeypatch.setenv("ALPACA_ARTIFACT_SOCKET", str(tmp_path / "control.sock"))
+    assert "download_file" in {t.name for t in await artifact_mcp_server.list_tools()}
+    result = await artifact_mcp_server.call_tool("download_file", {"path": source.name})
+    assert result[0].text == f"[Download file]({source.resolve().as_uri()})"
+
+    source.unlink()
+    result = await artifact_mcp_server.call_tool("download_file", {"path": source.name})
+    assert "not found" in result[0].text
+
+
+@pytest.mark.asyncio
 async def test_publish_returns_descriptor_and_records_cli_event(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

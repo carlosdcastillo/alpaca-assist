@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""MCP tool for publishing self-contained HTML artifacts."""
+"""MCP tools for interactive HTML artifacts and Pack file links."""
 
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ from core.artifact_protocol import encode_artifact_result
 from core.artifact_store import LOCAL_ARTIFACT_ROOT_ENV
 from core.artifact_store import ArtifactStore
 from core.artifact_store import local_artifact_root
+from core.pack_files import PackFileStore
 
 server = Server(
     "alpaca-artifact",
@@ -66,7 +67,7 @@ def _client() -> ArtifactControlClient | _LocalStoreBackend:
 
 @server.list_tools()
 async def list_tools() -> list[Tool]:
-    return [
+    tools = [
         Tool(
             name="artifact_publish_html",
             description=(
@@ -84,6 +85,28 @@ async def list_tools() -> list[Tool]:
             },
         ),
     ]
+    if os.environ.get("ALPACA_ARTIFACT_SOCKET"):
+        tools.append(
+            Tool(
+                name="download_file",
+                description=(
+                    "Offer a Pack worker file (up to 100 MiB) for download. "
+                    "Include the returned Markdown link verbatim in your reply. "
+                    "Alpaca downloads and opens the file when the user clicks it."
+                ),
+                inputSchema={
+                    "type": "object",
+                    "properties": {
+                        "path": {
+                            "type": "string",
+                            "description": "Absolute or workspace-relative file path",
+                        },
+                    },
+                    "required": ["path"],
+                },
+            ),
+        )
+    return tools
 
 
 def _record_event(
@@ -110,7 +133,15 @@ def _record_event(
 @server.call_tool()
 async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent]:
     try:
-        if name != "artifact_publish_html":
+        if name == "download_file" and os.environ.get("ALPACA_ARTIFACT_SOCKET"):
+            path, _ = PackFileStore.validate_path(
+                arguments.get("path", ""),
+                os.environ.get("ALPACA_WORKSPACE"),
+            )
+            content = [
+                TextContent(type="text", text=f"[Download file]({path.as_uri()})"),
+            ]
+        elif name != "artifact_publish_html":
             content = [TextContent(type="text", text=f"Unknown tool: {name}")]
         else:
             forwarded = dict(arguments)

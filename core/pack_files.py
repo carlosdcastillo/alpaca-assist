@@ -40,11 +40,12 @@ class PackFileStore:
             tuple[Path, tuple[int, int, int, int]],
         ] = OrderedDict()
 
-    def resolve(
-        self,
+    @staticmethod
+    def validate_path(
         reference: str,
         workspace_path: str | None = None,
-    ) -> dict[str, Any]:
+    ) -> tuple[Path, os.stat_result]:
+        """Check a link target without issuing a locator or reading file data."""
         if not isinstance(reference, str) or not reference or "\x00" in reference:
             raise ValueError("Invalid Pack file path")
 
@@ -67,7 +68,14 @@ class PackFileStore:
                 f"Pack file is too large ({file_stat.st_size:,} bytes); "
                 f"maximum is {MAX_PACK_FILE_BYTES:,} bytes",
             )
+        return path, file_stat
 
+    def resolve(
+        self,
+        reference: str,
+        workspace_path: str | None = None,
+    ) -> dict[str, Any]:
+        path, file_stat = self.validate_path(reference, workspace_path)
         fingerprint = _fingerprint(file_stat)
         locator = secrets.token_urlsafe(24)
         self._files[locator] = (path, fingerprint)
