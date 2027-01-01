@@ -21,6 +21,7 @@ import logging
 import queue
 import socket
 import threading
+from concurrent.futures import CancelledError
 from typing import TYPE_CHECKING
 from typing import Any
 
@@ -253,12 +254,26 @@ class StreamingHandler:
         )
         # A distinct path makes older proxies reject rather than auto-approve.
         path = "/api/chat/interactive" if manual else "/api/chat"
-        response = requests.post(
-            api_url + path,
+        options: dict[str, Any] = dict(
             json=payload,
             stream=True,
             timeout=self.STREAM_TIMEOUT,
         )
+        if getattr(self._chat, "is_pack_worker", False) is True:
+            from core.pack_proxy import worker_request
+
+            try:
+                response = worker_request(
+                    requests.post,
+                    api_url,
+                    path,
+                    stop=self._chat.stop_streaming_flag,
+                    **options,
+                )
+            except CancelledError:
+                return
+        else:
+            response = requests.post(api_url + path, **options)
         self._current_response = response
         try:
             self._processor.process_stream(

@@ -29,6 +29,7 @@ socket that something is already listening on, as defense in depth.
 from __future__ import annotations
 
 import fcntl
+import json
 import os
 import socket
 import subprocess
@@ -36,6 +37,10 @@ import sys
 import threading
 import time
 from pathlib import Path
+
+from core.config import DEFAULT_PREFERENCES
+from core.pack_protocol import encode_notification
+from core.pack_proxy import ensure_proxy
 
 CONNECT_PROBE_TIMEOUT = 1.0
 DAEMON_START_TIMEOUT = 5.0
@@ -167,6 +172,18 @@ def main() -> None:
         sys.exit(1)
 
     try:
+        # Run on both fresh launches and reattaches. A broken model API must
+        # not prevent the user from opening their saved conversation.
+        prefs = Path.home() / ".alpaca_pack" / session_id / "preferences.json"
+        try:
+            saved = json.loads(prefs.read_text()) if prefs.exists() else {}
+            ensure_proxy(saved.get("api_url", DEFAULT_PREFERENCES["api_url"]))
+        except Exception as exc:
+            message = f"Pack worker API startup failed: {exc}"
+            sys.stdout.write(
+                encode_notification("on_error", {"message": message, "startup": True}),
+            )
+            sys.stdout.flush()
         _relay(sock)
     finally:
         sock.close()

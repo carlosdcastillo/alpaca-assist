@@ -42,6 +42,7 @@ from core import pack_protocol
 from core.artifact_control import ArtifactControlServer
 from core.artifact_store import ArtifactStore
 from core.pack_files import PackFileStore
+from core.pack_proxy import worker_request
 from core.projects import prepare_workspace
 from core.projects import probe_workspace
 from core.projects import workspace_changes
@@ -414,7 +415,7 @@ def make_dispatcher(
             api_url = normalize_api_url(
                 tab.preferences.get("api_url", "http://localhost:11434"),
             )
-            response = requests.get(f"{api_url}/api/tags", timeout=10)
+            response = worker_request(requests.get, api_url, "/api/tags", timeout=10)
             response.raise_for_status()
             offered = {m["name"] for m in response.json().get("models", [])}
             if model not in offered:
@@ -791,6 +792,7 @@ def main() -> None:
             core.save_preferences()
         _tab_id, tab = core.create_tab("Pack Tab")
 
+    tab.is_pack_worker = True
     adapter.set_tab(tab)
 
     # A CLI-backed model's tool subprocess (claude/codex) runs with the

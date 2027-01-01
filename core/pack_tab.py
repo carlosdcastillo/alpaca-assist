@@ -517,14 +517,16 @@ class PackTab:
         api.on_content_update(self.tab_id, update)
 
     def _on_error(self, params: dict[str, Any]) -> None:
-        self.is_streaming = False
-        self._apply_token_stats(params)
+        if not params.get("startup"):
+            self.is_streaming = False
+            self._apply_token_stats(params)
         api = self._app_core.api
         if api is not None:
             api.on_error(self.tab_id, params["message"], params.get("details", ""))
-        # A turn can end via error instead of a clean streaming_end —
-        # resync and repaint here too so persisted partial results appear.
-        self._resync_async(notify_if_active=True)
+        # A bridge startup warning precedes the first attach. A second attach
+        # here could consume the daemon's one-shot session-lost signal.
+        if not params.get("startup"):
+            self._resync_async(notify_if_active=True)
 
     def _on_update_tab_title(self, params: dict[str, Any]) -> None:
         self.title = params["title"]

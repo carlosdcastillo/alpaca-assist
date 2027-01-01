@@ -3036,9 +3036,9 @@ def get_client_for_model(
     return anthropic_client
 
 
-def run_server(port: int = 11434) -> None:
+def run_server(port: int = 11434, host: str = "") -> None:
     """Run the HTTP server."""
-    server_address: tuple[str, int] = ("", port)
+    server_address: tuple[str, int] = (host, port)
     httpd: ThreadingHTTPServer = ThreadingHTTPServer(
         server_address,
         OllamaRequestHandler,
@@ -3088,4 +3088,4 @@ if __name__ == "__main__":
     )
     print("Local client initialized (qwen3.6:27b available via 192.168.0.125:11434)")
 
-    run_server()
+    run_server(host="127.0.0.1" if "--loopback" in sys.argv else "")

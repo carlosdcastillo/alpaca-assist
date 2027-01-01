@@ -54,6 +54,7 @@ class ChatTabBase:
         self.chat_state: ChatState | ConversationGraph = ConversationGraph()
         self.conversation_id: int = conversation_id
         self.preferences: dict[str, Any] = app_core.preferences
+        self.is_pack_worker = False
         self.subagent: dict[str, Any] | None = None
         self.subagent_tasks: dict[str, dict[str, Any]] = {}
         self.turn_error: str | None = None

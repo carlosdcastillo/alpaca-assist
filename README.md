@@ -123,6 +123,24 @@ Update both the desktop and remote code and restart existing Pack daemons
 after their turns finish. If SSH disconnects, history requests report that
 the host is unavailable until the tab reconnects.
 
+### Pack worker proxy recovery
+
+On each worker, install `requirements.txt` in `~/pywebview_demo/.venv-sys`
+and put `ANTHROPIC_API_KEY` and any other backend credentials in
+`~/pywebview_demo/.env`. Restart existing Pack daemons after active turns
+finish to pick up the retry logic. No boot service is required.
+
+Opening or reconnecting a tab checks `/api/tags` on the worker's default
+`localhost:11434` or `127.0.0.1:11434` endpoint. If nothing is listening,
+Pack starts one loopback-only proxy shared by that user's tabs. It survives
+disconnects. After a reboot, the next connection starts it again and the
+daemon loads the saved session. Custom endpoints remain externally managed.
+
+If the proxy dies between turns, Pack retries a refused connection once.
+It never replays an interrupted stream. If startup fails, you can still read
+history. Check `~/.alpaca_pack/proxy.log` on the worker, its `.env`, and
+whether another service occupies port 11434.
+
 ### Pack projects
 
 Remote Pack tabs can optionally bind each new conversation to a project. Local
